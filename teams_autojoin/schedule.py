@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 
 DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+# All class times (LMS and timetable.json) are Pakistan Standard Time, UTC+5, no daylight saving.
+# The app uses this clock whatever time zone the computer or server is set to.
+PKT = timezone(timedelta(hours=5), "PKT")
+
+
+def now() -> datetime:
+    """Current Pakistan time, as a naive datetime (the form every class time is stored in)."""
+    return datetime.now(PKT).replace(tzinfo=None)
 
 
 class TimetableError(ValueError):
@@ -49,6 +58,7 @@ class Settings:
     guest_name: str = ""
     camera_off: bool = True
     mic_off: bool = True
+    headless: bool = False  # true = run the browser hidden (for servers with nobody logged in)
     # Read class times from the LMS (AIOU / AAGHI Moodle). Set use_lms to false to use only "classes" below.
     use_lms: bool = True
     lms_url: str = "https://lms.aiou.edu.pk"

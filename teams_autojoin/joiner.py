@@ -11,6 +11,7 @@ from playwright.sync_api import BrowserContext, Page, Playwright
 from playwright.sync_api import TimeoutError as PWTimeout
 
 from .schedule import Settings
+from .schedule import now as pk_now
 
 log = logging.getLogger("teams_autojoin")
 
@@ -116,7 +117,31 @@ def open_browser(pw: Playwright, profile_dir: Path, settings: Settings, headless
         kwargs["channel"] = settings.browser
     elif settings.browser not in ("", "chromium"):
         kwargs["executable_path"] = settings.browser  # full path to a Chromium-based browser
+    if headless:
+        kwargs["args"].append("--window-size=1366,768")
+        kwargs["no_viewport"] = False
+        kwargs["viewport"] = {"width": 1366, "height": 768}
+        ua = _normal_user_agent(pw, kwargs)
+        if ua:
+            kwargs["user_agent"] = ua
     return pw.chromium.launch_persistent_context(**kwargs)
+
+
+_UA_CACHE: dict[str, str] = {}
+
+
+def _normal_user_agent(pw: Playwright, kwargs: dict) -> str:
+    """Hidden browsers say "HeadlessChrome" in their user agent, which Teams refuses. Use the normal one."""
+    key = kwargs.get("channel") or kwargs.get("executable_path") or "chromium"
+    if key not in _UA_CACHE:
+        launch = {k: kwargs[k] for k in ("channel", "executable_path") if k in kwargs}
+        browser = pw.chromium.launch(headless=True, **launch)
+        try:
+            ua = browser.new_page().evaluate("navigator.userAgent")
+        finally:
+            browser.close()
+        _UA_CACHE[key] = ua.replace("HeadlessChrome", "Chrome")
+    return _UA_CACHE[key]
 
 
 def _get_page(context: BrowserContext) -> Page:
@@ -219,7 +244,7 @@ def attend(context: BrowserContext, link: str, end: datetime, settings: Settings
     page = None
     gone_since = None
     drops = 0
-    while datetime.now() < end:
+    while pk_now() < end:
         if page is None:
             try:
                 page = join_meeting(context, link, settings)
@@ -233,8 +258,8 @@ def attend(context: BrowserContext, link: str, end: datetime, settings: Settings
             gone_since = None
         else:
             # Teams can briefly hide its toolbar; only act after 90s of no call UI.
-            gone_since = gone_since or datetime.now()
-            if (datetime.now() - gone_since).total_seconds() > 90:
+            gone_since = gone_since or pk_now()
+            if (pk_now() - gone_since).total_seconds() > 90:
                 drops += 1
                 if drops > MAX_REJOINS:
                     log.info("Meeting has ended; not rejoining again")
@@ -251,5 +276,5 @@ def attend(context: BrowserContext, link: str, end: datetime, settings: Settings
 
 
 def _sleep_until(end: datetime, seconds: int) -> None:
-    remaining = (end - datetime.now()).total_seconds()
+    remaining = (end - pk_now()).total_seconds()
     _time.sleep(max(0.0, min(seconds, remaining)))

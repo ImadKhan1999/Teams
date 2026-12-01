@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .schedule import now as pk_now
 from .schedule import Occurrence, Settings, TimetableError, current_class, load_timetable, upcoming, weekly_occurrences
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,9 +21,15 @@ log = logging.getLogger("teams_autojoin")
 
 
 def _setup_logging() -> None:
-    fmt = logging.Formatter("%(asctime)s  %(message)s", "%Y-%m-%d %H:%M:%S")
+    from logging.handlers import RotatingFileHandler
+
+    from .schedule import PKT
+
+    fmt = logging.Formatter("%(asctime)s PKT  %(message)s", "%Y-%m-%d %H:%M:%S")
+    fmt.converter = lambda secs: datetime.fromtimestamp(secs, PKT).timetuple()  # log in Pakistan time
     log.setLevel(logging.INFO)
-    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(LOG_FILE, encoding="utf-8")):
+    file_handler = RotatingFileHandler(LOG_FILE, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+    for handler in (logging.StreamHandler(sys.stdout), file_handler):
         handler.setFormatter(fmt)
         log.addHandler(handler)
 
@@ -60,7 +67,7 @@ def _print_upcoming(occs: list[Occurrence], now: datetime) -> None:
 
 
 def cmd_list(args) -> int:
-    now = datetime.now()
+    now = pk_now()
     occs, _ = _all_classes(args, now)
     log.info("Upcoming classes:")
     _print_upcoming(occs, now)
@@ -94,7 +101,7 @@ def _attend_now(occ: Occurrence, settings: Settings) -> None:
     from .joiner import attend, open_browser
 
     with sync_playwright() as pw:
-        ctx = open_browser(pw, PROFILE_DIR, settings)
+        ctx = open_browser(pw, PROFILE_DIR, settings, headless=settings.headless)
         try:
             attend(ctx, occ.link, occ.end, settings)
         finally:
@@ -103,7 +110,7 @@ def _attend_now(occ: Occurrence, settings: Settings) -> None:
 
 def cmd_join(args) -> int:
     """Join one class right now (for testing), staying for --minutes."""
-    now = datetime.now()
+    now = pk_now()
     occs, settings = _all_classes(args, now)
     q = args.name.lower()
     matches = [o for o in upcoming(occs, now, 100) if q in o.name.lower() or q in o.link.lower()]
@@ -118,14 +125,15 @@ def cmd_join(args) -> int:
 
 
 def cmd_run(args) -> int:
-    log.info("Auto-join is running. Leave this window open. Press Ctrl+C to stop.")
+    log.info("Auto-join is running (Pakistan time now %s). Press Ctrl+C to stop.", f"{pk_now():%a %d %b %I:%M %p}")
     lms_cache: list[Occurrence] | None = None
     last_scan = datetime.min
     done: set[tuple[str, datetime]] = set()
 
     while True:
-        now = datetime.now()
+        now = pk_now()
         _, settings = load_timetable(args.timetable)  # re-read so edits apply without restarting
+        settings.headless = settings.headless or getattr(args, "headless", False)
         if settings.use_lms and now - last_scan > timedelta(hours=settings.lms_rescan_hours):
             try:
                 lms_cache = _scan_lms(settings)
@@ -148,7 +156,7 @@ def cmd_run(args) -> int:
             except Exception as exc:  # noqa: BLE001 - keep the scheduler alive no matter what
                 log.error("Something went wrong during %s: %s", occ.name, exc)
             done.add((occ.name, occ.start))
-            nxt = upcoming([o for o in occs if (o.name, o.start) not in done], datetime.now(), 1)
+            nxt = upcoming([o for o in occs if (o.name, o.start) not in done], pk_now(), 1)
             if nxt:
                 log.info("Next class: %s at %s", nxt[0].name, f"{nxt[0].start:%a %I:%M %p}")
         time.sleep(20)
@@ -159,7 +167,8 @@ def main(argv=None) -> int:
     parser.add_argument("--timetable", default=str(DEFAULT_TIMETABLE), help="path to timetable.json (optional)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("login", help="sign in to the LMS and Teams once; the sign-in is remembered")
-    sub.add_parser("run", help="wait for class times and join automatically")
+    r = sub.add_parser("run", help="wait for class times and join automatically")
+    r.add_argument("--headless", action="store_true", help="keep the browser hidden (for servers)")
     sub.add_parser("list", help="show upcoming classes from the LMS and timetable")
     j = sub.add_parser("join", help="join one upcoming class right now, to test")
     j.add_argument("name", help="part of the class name, e.g. morphology")

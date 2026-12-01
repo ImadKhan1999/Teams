@@ -9,6 +9,8 @@ A small Windows app that joins your Microsoft Teams classes for you at class tim
   stays until the class ends, then leaves.
 - If you get dropped it rejoins (up to 3 times). If the class link isn't open yet it keeps checking.
 - You can also add extra weekly classes with a Teams link by hand in `timetable.json`.
+- **Everything runs on Pakistan time (PKT, UTC+5)**, whatever time zone the PC or server is set to.
+  Class times, the schedule and the log all use PKT.
 
 ## Setup (once)
 
@@ -24,11 +26,21 @@ A small Windows app that joins your Microsoft Teams classes for you at class tim
 
 Double-click **`start.bat`** and leave the window open (you can minimise it). It prints your upcoming
 classes, re-reads the LMS every 3 hours, and joins each class 2 minutes before it starts.
-Everything it does is also written to `autojoin.log`.
+If it ever stops it restarts itself after 30 seconds. Everything it does is written to `autojoin.log`
+(kept to about 8 MB in total).
 
-To start it automatically when Windows starts: press `Win+R`, type `shell:startup`, and put a shortcut
-to `start.bat` in that folder. Your PC must be on, awake and online at class time
-(Settings → System → Power: set *Sleep* to *Never* while plugged in).
+## Running 24/7 on a Windows server
+
+1. Do the setup above on the server, including `login.bat`, signed in as the Windows account that will run it.
+2. Double-click **`install-autostart.bat`** and pick:
+   - **1 – when I log in** (recommended). The browser is visible, which Teams handles best. On a server,
+     also turn on automatic sign-in (for example with Microsoft's free *Autologon* tool) so it logs in and
+     starts after every reboot. If you connect with Remote Desktop, disconnect instead of signing out.
+   - **2 – at server start, nobody logged in**. Runs with the browser hidden. Windows asks for the account's
+     password once to save the task. Try a test class with `start.bat --headless` first to check Teams
+     accepts the hidden browser on your server.
+3. Make sure the server never sleeps: `powercfg /change standby-timeout-ac 0`.
+4. Check `autojoin.log` after the first class. If it says *Not signed in to the LMS*, run `login.bat` again.
 
 ## Commands
 
@@ -54,8 +66,9 @@ Run these in the folder after `install.bat` (`.venv\Scripts\activate` first):
 | `leave_minutes_late` | `0` | Stay this many minutes after the end |
 | `browser` | `msedge` | `msedge`, `chrome`, or a full path to a Chromium-based browser |
 | `camera_off` / `mic_off` | `true` | Turn camera / microphone off before joining |
+| `headless` | `false` | Keep the browser hidden (same as `start.bat --headless`) |
 
-Extra classes not on the LMS go under `"classes"` with `name`, `days` (`Mon`…`Sun`), `start`, `end` (24-hour)
+Extra classes not on the LMS go under `"classes"` with `name`, `days` (`Mon`…`Sun`), `start`, `end` (24-hour, Pakistan time)
 and the Teams `link`. The example entry with `PASTE-YOUR-CLASS-LINK-HERE` is ignored.
 
 ## Notes

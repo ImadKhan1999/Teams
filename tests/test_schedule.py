@@ -52,3 +52,16 @@ def test_weekly_timetable(tmp_path):
 def test_example_file_loads():
     slots, settings = load_timetable("timetable.example.json")
     assert slots == [] and settings.use_lms
+
+
+def test_clock_is_pakistan_time_whatever_the_server_zone(monkeypatch):
+    import time as _t
+    from datetime import timezone
+
+    from teams_autojoin.schedule import now
+
+    monkeypatch.setenv("TZ", "America/New_York")
+    if hasattr(_t, "tzset"):
+        _t.tzset()
+    utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    assert abs((now() - utc).total_seconds() - 5 * 3600) < 5
