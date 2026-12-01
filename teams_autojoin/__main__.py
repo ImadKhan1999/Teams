@@ -1,0 +1,181 @@
+"""Command line: python -m teams_autojoin [login|run|list|join NAME]"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from .schedule import Occurrence, Settings, TimetableError, current_class, load_timetable, upcoming, weekly_occurrences
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_TIMETABLE = ROOT / "timetable.json"
+PROFILE_DIR = ROOT / "browser-profile"
+LOG_FILE = ROOT / "autojoin.log"
+
+log = logging.getLogger("teams_autojoin")
+
+
+def _setup_logging() -> None:
+    fmt = logging.Formatter("%(asctime)s  %(message)s", "%Y-%m-%d %H:%M:%S")
+    log.setLevel(logging.INFO)
+    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(LOG_FILE, encoding="utf-8")):
+        handler.setFormatter(fmt)
+        log.addHandler(handler)
+
+
+def _scan_lms(settings: Settings) -> list[Occurrence]:
+    """Read classes from the LMS in a hidden browser window using the saved sign-in."""
+    from playwright.sync_api import sync_playwright
+
+    from .joiner import open_browser
+    from .lms import scan_lms
+
+    with sync_playwright() as pw:
+        ctx = open_browser(pw, PROFILE_DIR, settings, headless=True)
+        try:
+            return scan_lms(ctx, settings)
+        finally:
+            ctx.close()
+
+
+def _all_classes(args, now: datetime, lms_cache: list[Occurrence] | None = None) -> tuple[list[Occurrence], Settings]:
+    slots, settings = load_timetable(args.timetable)
+    occs = weekly_occurrences(slots, now)
+    if settings.use_lms:
+        occs += lms_cache if lms_cache is not None else _scan_lms(settings)
+    return occs, settings
+
+
+def _print_upcoming(occs: list[Occurrence], now: datetime) -> None:
+    nxt = upcoming(occs, now)
+    if not nxt:
+        log.info("No upcoming classes found.")
+    for occ in nxt:
+        flag = "  <- on now" if occ.start <= now else ""
+        log.info("  %s-%s  %s%s", f"{occ.start:%a %d %b %I:%M %p}", f"{occ.end:%I:%M %p}", occ.name, flag)
+
+
+def cmd_list(args) -> int:
+    now = datetime.now()
+    occs, _ = _all_classes(args, now)
+    log.info("Upcoming classes:")
+    _print_upcoming(occs, now)
+    return 0
+
+
+def cmd_login(args) -> int:
+    from playwright.sync_api import sync_playwright
+
+    from .joiner import TEAMS_HOME, open_browser
+
+    settings = load_timetable(args.timetable)[1]
+    with sync_playwright() as pw:
+        ctx = open_browser(pw, PROFILE_DIR, settings)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        if settings.use_lms:
+            page.goto(f"{settings.lms_url.rstrip('/')}/my/courses.php")
+            print("1. Sign in to the LMS with your Microsoft account (tick 'Stay signed in').")
+            input("   When you can see your courses, press Enter here... ")
+        page.goto(TEAMS_HOME)
+        print("2. Teams should now open signed in. If it asks, sign in with the same account.")
+        input("   When you can see Teams, press Enter here to save and close... ")
+        ctx.close()
+    print("Saved. The app will reuse this sign-in.")
+    return 0
+
+
+def _attend_now(occ: Occurrence, settings: Settings) -> None:
+    from playwright.sync_api import sync_playwright
+
+    from .joiner import attend, open_browser
+
+    with sync_playwright() as pw:
+        ctx = open_browser(pw, PROFILE_DIR, settings)
+        try:
+            attend(ctx, occ.link, occ.end, settings)
+        finally:
+            ctx.close()
+
+
+def cmd_join(args) -> int:
+    """Join one class right now (for testing), staying for --minutes."""
+    now = datetime.now()
+    occs, settings = _all_classes(args, now)
+    q = args.name.lower()
+    matches = [o for o in upcoming(occs, now, 100) if q in o.name.lower() or q in o.link.lower()]
+    if not matches:
+        print(f'No upcoming class matching "{args.name}". Try: python -m teams_autojoin list')
+        return 1
+    occ = matches[0]
+    end = now + timedelta(minutes=args.minutes)
+    log.info("Test join: %s, staying until %s", occ.name, f"{end:%I:%M %p}")
+    _attend_now(Occurrence(occ.name, now, end, occ.link), settings)
+    return 0
+
+
+def cmd_run(args) -> int:
+    log.info("Auto-join is running. Leave this window open. Press Ctrl+C to stop.")
+    lms_cache: list[Occurrence] | None = None
+    last_scan = datetime.min
+    done: set[tuple[str, datetime]] = set()
+
+    while True:
+        now = datetime.now()
+        _, settings = load_timetable(args.timetable)  # re-read so edits apply without restarting
+        if settings.use_lms and now - last_scan > timedelta(hours=settings.lms_rescan_hours):
+            try:
+                lms_cache = _scan_lms(settings)
+                last_scan = now
+            except Exception as exc:  # noqa: BLE001
+                log.error("Could not read the LMS: %s", exc)
+                lms_cache = lms_cache or []
+                last_scan = now - timedelta(hours=settings.lms_rescan_hours) + timedelta(minutes=10)  # retry in 10 min
+            occs, _ = _all_classes(args, now, lms_cache)
+            log.info("Upcoming classes:")
+            _print_upcoming(occs, now)
+        else:
+            occs, _ = _all_classes(args, now, lms_cache or [])
+
+        occ = current_class([o for o in occs if (o.name, o.start) not in done], now, settings)
+        if occ:
+            log.info("Joining %s (%s-%s)", occ.name, f"{occ.start:%I:%M %p}", f"{occ.end:%I:%M %p}")
+            try:
+                _attend_now(occ, settings)
+            except Exception as exc:  # noqa: BLE001 - keep the scheduler alive no matter what
+                log.error("Something went wrong during %s: %s", occ.name, exc)
+            done.add((occ.name, occ.start))
+            nxt = upcoming([o for o in occs if (o.name, o.start) not in done], datetime.now(), 1)
+            if nxt:
+                log.info("Next class: %s at %s", nxt[0].name, f"{nxt[0].start:%a %I:%M %p}")
+        time.sleep(20)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="teams_autojoin", description="Automatically join Teams classes on schedule.")
+    parser.add_argument("--timetable", default=str(DEFAULT_TIMETABLE), help="path to timetable.json (optional)")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("login", help="sign in to the LMS and Teams once; the sign-in is remembered")
+    sub.add_parser("run", help="wait for class times and join automatically")
+    sub.add_parser("list", help="show upcoming classes from the LMS and timetable")
+    j = sub.add_parser("join", help="join one upcoming class right now, to test")
+    j.add_argument("name", help="part of the class name, e.g. morphology")
+    j.add_argument("--minutes", type=int, default=5, help="how long to stay (default 5)")
+    args = parser.parse_args(argv)
+
+    _setup_logging()
+    try:
+        return {"login": cmd_login, "run": cmd_run, "list": cmd_list, "join": cmd_join}[args.cmd](args)
+    except TimetableError as exc:
+        print(f"Timetable problem: {exc}")
+        return 2
+    except KeyboardInterrupt:
+        print("\nStopped.")
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

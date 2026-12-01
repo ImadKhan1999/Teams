@@ -1,0 +1,255 @@
+"""Drives Teams on the web in a real browser: open meeting link, turn off mic/camera, join, leave."""
+
+from __future__ import annotations
+
+import logging
+import time as _time
+from datetime import datetime
+from pathlib import Path
+
+from playwright.sync_api import BrowserContext, Page, Playwright
+from playwright.sync_api import TimeoutError as PWTimeout
+
+from .schedule import Settings
+
+log = logging.getLogger("teams_autojoin")
+
+TEAMS_HOME = "https://teams.microsoft.com/"
+MAX_REJOINS = 3
+
+# Teams changes its page often, so every step tries several selectors.
+CONTINUE_IN_BROWSER = [
+    'button[data-tid="joinOnWeb"]',
+    'button:has-text("Continue on this browser")',
+    'button:has-text("Join on the web instead")',
+    'a:has-text("Join on the web instead")',
+    'button:has-text("Use the web app instead")',
+]
+NAME_INPUT = [
+    'input[data-tid="prejoin-display-name-input"]',
+    'input[placeholder*="name" i]',
+]
+JOIN_BUTTON = [
+    'button[data-tid="prejoin-join-button"]',
+    'button#prejoin-join-button',
+    'button:has-text("Join now")',
+]
+LEAVE_BUTTON = [
+    'button#hangup-button',
+    'button[data-tid="hangup-main-btn"]',
+    'button[data-tid="call-hangup"]',
+    'button[aria-label^="Leave" i]',
+    'button:has-text("Leave")',
+]
+ACCOUNT_TILE = [
+    'div[data-test-id="list-item-0"]',
+    '#tilesHolder div[role="button"]',
+    'div.table[role="button"]',
+]
+LOBBY_TEXT = [
+    "let you in soon",
+    "Someone in the meeting should let you in",
+    "waiting for others to join",
+]
+
+# Turns off any pre-join switch for camera/mic that is currently on.
+# kind is "camera" or "mic". Returns how many switches it clicked.
+TOGGLE_OFF_JS = """
+(kind) => {
+  const words = kind === 'camera' ? ['camera', 'video'] : ['microphone', 'mic', 'mute', 'audio'];
+  const tids = kind === 'camera' ? ['toggle-video', 'prejoin-video-toggle'] : ['toggle-mute', 'prejoin-mic-toggle'];
+  const els = [...document.querySelectorAll('[role="switch"], input[type="checkbox"], [data-tid]')];
+  let clicked = 0;
+  for (const el of els) {
+    const tid = (el.getAttribute('data-tid') || '').toLowerCase();
+    const label = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).toLowerCase();
+    const matches = tids.includes(tid) || (el.getAttribute('role') === 'switch' && words.some(w => label.includes(w)));
+    if (!matches) continue;
+    const on = el.getAttribute('aria-checked') === 'true' || el.checked === true;
+    if (on) { el.click(); clicked++; }
+  }
+  return clicked;
+}
+"""
+
+
+def _first_visible(page: Page, selectors: list[str], timeout_ms: int = 0):
+    """Return the first visible element matching any selector, polling up to timeout_ms."""
+    deadline = _time.monotonic() + timeout_ms / 1000
+    while True:
+        for sel in selectors:
+            loc = page.locator(sel).first
+            try:
+                if loc.is_visible():
+                    return loc
+            except Exception:  # noqa: BLE001 - page may be navigating
+                pass
+        if _time.monotonic() >= deadline:
+            return None
+        page.wait_for_timeout(500)
+
+
+def _page_has_text(page: Page, texts: list[str]) -> bool:
+    try:
+        body = page.inner_text("body", timeout=2000)
+    except Exception:  # noqa: BLE001
+        return False
+    return any(t.lower() in body.lower() for t in texts)
+
+
+def open_browser(pw: Playwright, profile_dir: Path, settings: Settings, headless: bool = False) -> BrowserContext:
+    """Launch a browser with its own saved profile so the Teams sign-in is remembered."""
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    kwargs = dict(
+        user_data_dir=str(profile_dir),
+        headless=headless,
+        no_viewport=True,
+        args=[
+            "--start-maximized",
+            # Answer the camera/mic permission prompt automatically; we switch them off before joining.
+            "--use-fake-ui-for-media-stream",
+            "--disable-notifications",
+        ],
+        permissions=["microphone", "camera"],
+    )
+    if settings.browser in ("msedge", "chrome"):
+        kwargs["channel"] = settings.browser
+    elif settings.browser not in ("", "chromium"):
+        kwargs["executable_path"] = settings.browser  # full path to a Chromium-based browser
+    return pw.chromium.launch_persistent_context(**kwargs)
+
+
+def _get_page(context: BrowserContext) -> Page:
+    return context.pages[0] if context.pages else context.new_page()
+
+
+def join_meeting(context: BrowserContext, link: str, settings: Settings, timeout_s: int = 180) -> Page:
+    """Open the meeting link and get into the meeting (or its lobby). Raises RuntimeError on failure."""
+    page = _get_page(context)
+    log.info("Opening meeting link")
+    page.goto(link, wait_until="domcontentloaded", timeout=60_000)
+
+    deadline = _time.monotonic() + timeout_s
+    toggled = False
+    idle_since = _time.monotonic()
+    while _time.monotonic() < deadline:
+        # 0. Microsoft "Pick an account" screen: choose the signed-in account.
+        if "login.microsoftonline.com" in page.url or "login.live.com" in page.url:
+            tile = _first_visible(page, ACCOUNT_TILE)
+            if tile:
+                log.info("Choosing the signed-in Microsoft account")
+                tile.click()
+                page.wait_for_timeout(4000)
+                continue
+
+
+        # 1. Launcher page: choose the browser instead of the desktop app.
+        btn = _first_visible(page, CONTINUE_IN_BROWSER)
+        if btn:
+            log.info("Choosing 'continue on this browser'")
+            btn.click()
+            page.wait_for_timeout(3000)
+            continue
+
+        # 2. Already in the call (e.g. retried) or waiting in the lobby.
+        if _first_visible(page, LEAVE_BUTTON):
+            log.info("In the meeting")
+            return page
+        if _page_has_text(page, LOBBY_TEXT):
+            log.info("Waiting in the lobby for the teacher to let us in")
+            return page
+
+        # 3. Pre-join screen.
+        join = _first_visible(page, JOIN_BUTTON)
+        if join:
+            name_box = _first_visible(page, NAME_INPUT)
+            if name_box and settings.guest_name and not name_box.input_value():
+                name_box.fill(settings.guest_name)
+            # Give the device toggles a moment to render, then switch them off.
+            page.wait_for_timeout(2000)
+            if settings.camera_off:
+                n = page.evaluate(TOGGLE_OFF_JS, "camera")
+                log.info("Camera switched off" if n else "Camera already off")
+            if settings.mic_off:
+                n = page.evaluate(TOGGLE_OFF_JS, "mic")
+                log.info("Microphone switched off" if n else "Microphone already off")
+            toggled = True
+            page.wait_for_timeout(1000)
+            log.info("Clicking 'Join now'")
+            join.click()
+            page.wait_for_timeout(5000)
+            continue
+
+        # 4. Still on the LMS page: the class link usually opens only at start time. Reload until it does.
+        if "teams." not in page.url and _time.monotonic() - idle_since > 30:
+            log.info("Class link not open yet; checking again")
+            page.goto(link, wait_until="domcontentloaded", timeout=60_000)
+            idle_since = _time.monotonic()
+            continue
+
+        page.wait_for_timeout(1000)
+
+    hint = "" if toggled else " Are you signed in? Run 'login' first."
+    raise RuntimeError(f"Could not get into the meeting within {timeout_s}s.{hint}")
+
+
+def meeting_still_running(page: Page) -> bool:
+    """True while we are in the call or waiting in its lobby."""
+    if page.is_closed():
+        return False
+    return bool(_first_visible(page, LEAVE_BUTTON)) or _page_has_text(page, LOBBY_TEXT)
+
+
+def leave_meeting(page: Page) -> None:
+    if page.is_closed():
+        return
+    btn = _first_visible(page, LEAVE_BUTTON)
+    if btn:
+        log.info("Leaving the meeting")
+        try:
+            btn.click()
+            page.wait_for_timeout(2000)
+        except PWTimeout:
+            pass
+    page.goto("about:blank")
+
+
+def attend(context: BrowserContext, link: str, end: datetime, settings: Settings) -> None:
+    """Join the class, stay until `end`, then leave. Rejoins if dropped while the class is still on."""
+    page = None
+    gone_since = None
+    drops = 0
+    while datetime.now() < end:
+        if page is None:
+            try:
+                page = join_meeting(context, link, settings)
+                gone_since = None
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Join failed: %s. Retrying in 60s.", exc)
+                _sleep_until(end, 60)
+                continue
+
+        if meeting_still_running(page):
+            gone_since = None
+        else:
+            # Teams can briefly hide its toolbar; only act after 90s of no call UI.
+            gone_since = gone_since or datetime.now()
+            if (datetime.now() - gone_since).total_seconds() > 90:
+                drops += 1
+                if drops > MAX_REJOINS:
+                    log.info("Meeting has ended; not rejoining again")
+                    break
+                log.info("Meeting seems to have ended or we were dropped; rejoining in 60s")
+                page = None
+                _sleep_until(end, 60)
+                continue
+        _sleep_until(end, 30)
+
+    if page is not None:
+        leave_meeting(page)
+    log.info("Class over")
+
+
+def _sleep_until(end: datetime, seconds: int) -> None:
+    remaining = (end - datetime.now()).total_seconds()
+    _time.sleep(max(0.0, min(seconds, remaining)))

@@ -1,0 +1,75 @@
+# Teams Class Auto-Join
+
+A small Windows app that joins your Microsoft Teams classes for you at class time.
+
+- Reads your class times from the **AIOU / AAGHI LMS** (`lms.aiou.edu.pk`): every course's
+  `WORKSHOP01|…|Mon-30-Nov-2026 08:40 PM` link is treated as a class.
+- At class time it opens the class link in its own Edge window, picks **Continue on this browser**,
+  turns your **camera and microphone off**, clicks **Join now**, waits in the lobby if needed,
+  stays until the class ends, then leaves.
+- If you get dropped it rejoins (up to 3 times). If the class link isn't open yet it keeps checking.
+- You can also add extra weekly classes with a Teams link by hand in `timetable.json`.
+
+## Setup (once)
+
+1. Install **Python 3.10+** from <https://www.python.org/downloads/> and tick **Add python.exe to PATH**.
+2. Download this folder (Code → Download ZIP) and unzip it somewhere, e.g. `Documents\Teams`.
+3. Double-click **`install.bat`**.
+4. Double-click **`login.bat`**. An Edge window opens:
+   sign in to the LMS with your Microsoft account (tick *Stay signed in*), press Enter in the black window,
+   check Teams opens signed in, press Enter again. This sign-in is saved in the `browser-profile` folder
+   and is separate from your normal browser.
+
+## Every day
+
+Double-click **`start.bat`** and leave the window open (you can minimise it). It prints your upcoming
+classes, re-reads the LMS every 3 hours, and joins each class 2 minutes before it starts.
+Everything it does is also written to `autojoin.log`.
+
+To start it automatically when Windows starts: press `Win+R`, type `shell:startup`, and put a shortcut
+to `start.bat` in that folder. Your PC must be on, awake and online at class time
+(Settings → System → Power: set *Sleep* to *Never* while plugged in).
+
+## Commands
+
+Run these in the folder after `install.bat` (`.venv\Scripts\activate` first):
+
+| Command | What it does |
+| --- | --- |
+| `python -m teams_autojoin list` | Show the upcoming classes it found |
+| `python -m teams_autojoin run` | Wait and join classes automatically (what `start.bat` does) |
+| `python -m teams_autojoin join morphology --minutes 5` | Join the current/next matching class now, to test |
+| `python -m teams_autojoin login` | Sign in again |
+
+## Settings (`timetable.json`)
+
+`install.bat` creates `timetable.json` from `timetable.example.json`. Without it, the defaults below are used.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `use_lms` | `true` | Read classes from the LMS |
+| `lms_class_pattern` | `WORKSHOP` | LMS links whose name contains this are classes |
+| `lms_class_minutes` | `120` | Class length when the LMS doesn't say when it ends |
+| `join_minutes_early` | `2` | Join this many minutes before start |
+| `leave_minutes_late` | `0` | Stay this many minutes after the end |
+| `browser` | `msedge` | `msedge`, `chrome`, or a full path to a Chromium-based browser |
+| `camera_off` / `mic_off` | `true` | Turn camera / microphone off before joining |
+
+Extra classes not on the LMS go under `"classes"` with `name`, `days` (`Mon`…`Sun`), `start`, `end` (24-hour)
+and the Teams `link`. The example entry with `PASTE-YOUR-CLASS-LINK-HERE` is ignored.
+
+## Notes
+
+- Teams changes its web page from time to time. If joining stops working, check `autojoin.log` for the
+  step it got stuck on; the button names it looks for are at the top of `teams_autojoin/joiner.py`.
+- The app only joins and listens. Answering roll calls, quizzes or questions is still up to you.
+
+## Development
+
+```
+pip install -r requirements.txt pytest
+python -m pytest
+```
+
+`tests/test_joiner_fake_teams.py` runs the join flow against fake Teams pages in a real Chromium
+(set `TEST_CHROMIUM` to a Chromium executable).

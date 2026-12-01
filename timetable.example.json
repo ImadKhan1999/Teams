@@ -1,0 +1,22 @@
+{
+  "settings": {
+    "use_lms": true,
+    "lms_url": "https://lms.aiou.edu.pk",
+    "lms_class_pattern": "WORKSHOP",
+    "lms_class_minutes": 120,
+    "join_minutes_early": 2,
+    "leave_minutes_late": 0,
+    "browser": "msedge",
+    "camera_off": true,
+    "mic_off": true
+  },
+  "classes": [
+    {
+      "name": "Example extra class (not on the LMS)",
+      "days": ["Mon", "Wed"],
+      "start": "09:00",
+      "end": "10:00",
+      "link": "https://teams.microsoft.com/l/meetup-join/PASTE-YOUR-CLASS-LINK-HERE"
+    }
+  ]
+}
