@@ -32,9 +32,15 @@ const config = Object.assign(
 const ownerNumbers = (config.owners || []).map((n) => String(n).replace(/\D/g, '')).filter(Boolean);
 const botState = loadJson(STATE_FILE, {});
 
+const LOG_FILE = path.join(DIR, 'bot.log');
+
 function log(...args) {
   const t = R.pkNow().toISOString().replace('T', ' ').slice(0, 19);
   console.log(`${t} PKT `, ...args);
+  try {
+    fs.appendFileSync(LOG_FILE, `${t}  ${args.join(' ')}\n`);
+    if (fs.statSync(LOG_FILE).size > 1_000_000) fs.renameSync(LOG_FILE, LOG_FILE + '.old');
+  } catch { /* logging must never crash the bot */ }
 }
 
 function saveState() {
@@ -84,6 +90,9 @@ client.on('auth_failure', (m) => log('WhatsApp sign-in failed:', m, '- delete th
 
 let me = null; // our own WhatsApp id, e.g. 923001234567@c.us
 
+client.on('loading_screen', (pct, m) => log(`Loading WhatsApp ${pct}% ${m || ''}`));
+client.on('change_state', (st) => log('WhatsApp state:', st));
+
 client.on('ready', async () => {
   me = client.info.wid._serialized;
   try { fs.unlinkSync(QR_FILE); } catch { /* already gone */ }
@@ -109,8 +118,12 @@ async function isOwnerMessage(msg) {
     if (msg.to === me || msg.to === msg.from) return true;
     try {
       const chat = await msg.getChat();
-      return chat.id.user === client.info.wid.user || (chat.id.server === 'lid' && msg.to === msg.from);
-    } catch {
+      if (chat.isGroup) return false;
+      if (chat.id.user === client.info.wid.user) return true;
+      const contact = await chat.getContact(); // newer WhatsApp ids the self chat by a private "lid"
+      return !!contact.isMe;
+    } catch (e) {
+      log('Could not check chat:', e.message);
       return false;
     }
   }
@@ -127,8 +140,9 @@ client.on('message_create', async (msg) => {
   try {
     const body = msg.body || '';
     if (!body || body.startsWith(R.BOT_MARK)) return; // ignore our own replies
-    if (!(await isOwnerMessage(msg))) return;
     const reply = R.replyFor(body);
+    if (reply && msg.fromMe) log(`Saw "${body.trim().slice(0, 20)}" from=${msg.from} to=${msg.to}`);
+    if (!(await isOwnerMessage(msg))) return;
     if (!reply) return;
     log(`Command "${body.trim().slice(0, 30)}"`);
     const chat = await msg.getChat();

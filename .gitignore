@@ -13,3 +13,4 @@ whatsapp-bot/.wwebjs_cache/
 whatsapp-bot/config.json
 whatsapp-bot/qr.png
 whatsapp-bot/.bot-state.json
+whatsapp-bot/bot.log*
