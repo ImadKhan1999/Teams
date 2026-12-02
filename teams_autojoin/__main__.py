@@ -118,7 +118,7 @@ def _attend_now(occ: Occurrence, settings: Settings) -> None:
     with sync_playwright() as pw:
         ctx = open_browser(pw, PROFILE_DIR, settings, headless=settings.headless)
         try:
-            attend(ctx, occ.link, occ.end, settings)
+            attend(ctx, occ.link, occ.end, settings, occ.name)
         finally:
             ctx.close()
 
@@ -140,7 +140,11 @@ def cmd_join(args) -> int:
 
 
 def cmd_run(args) -> int:
+    from . import status
+
     log.info("Auto-join is running (Pakistan time now %s). Press Ctrl+C to stop.", f"{pk_now():%a %d %b %I:%M %p}")
+    status.set_state("idle")
+    status.event("started", "Auto-join app started.")
     lms_cache: list[Occurrence] | None = None
     last_scan = datetime.min
     done: set[tuple[str, datetime]] = set()
@@ -155,6 +159,7 @@ def cmd_run(args) -> int:
                 last_scan = now
             except Exception as exc:  # noqa: BLE001
                 log.error("Could not read the LMS: %s", exc)
+                status.event("error", f"Couldn't read the LMS: {exc}")
                 lms_cache = lms_cache or []
                 last_scan = now - timedelta(hours=settings.lms_rescan_hours) + timedelta(minutes=10)  # retry in 10 min
             occs, _ = _all_classes(args, now, lms_cache)
@@ -163,13 +168,18 @@ def cmd_run(args) -> int:
         else:
             occs, _ = _all_classes(args, now, lms_cache or [])
 
+        status.set_upcoming(upcoming([o for o in occs if (o.name, o.start) not in done], now, 30))
         occ = current_class([o for o in occs if (o.name, o.start) not in done], now, settings)
         if occ:
             log.info("Joining %s (%s-%s)", occ.name, f"{occ.start:%I:%M %p}", f"{occ.end:%I:%M %p}")
+            status.set_state("joining", occ)
+            status.event("joining", f"Joining {occ.name} ({occ.start:%I:%M %p}-{occ.end:%I:%M %p}).")
             try:
                 _attend_now(occ, settings)
             except Exception as exc:  # noqa: BLE001 - keep the scheduler alive no matter what
                 log.error("Something went wrong during %s: %s", occ.name, exc)
+                status.event("error", f"Something went wrong during {occ.name}: {exc}")
+                status.set_state("idle")
             done.add((occ.name, occ.start))
             nxt = upcoming([o for o in occs if (o.name, o.start) not in done], pk_now(), 1)
             if nxt:

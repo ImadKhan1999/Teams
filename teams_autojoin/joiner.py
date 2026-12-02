@@ -239,32 +239,61 @@ def leave_meeting(page: Page) -> None:
     page.goto("about:blank")
 
 
-def attend(context: BrowserContext, link: str, end: datetime, settings: Settings) -> None:
+def attend(context: BrowserContext, link: str, end: datetime, settings: Settings, name: str = "the class") -> None:
     """Join the class, stay until `end`, then leave. Rejoins if dropped while the class is still on."""
+    from datetime import timedelta
+
+    from . import status
+
     page = None
     gone_since = None
     drops = 0
+    state = None
+    next_checkin = pk_now() + timedelta(minutes=10)
+    joined_once = False
     while pk_now() < end:
         if page is None:
             try:
+                status.set_state("joining")
                 page = join_meeting(context, link, settings)
                 gone_since = None
             except Exception as exc:  # noqa: BLE001
                 log.warning("Join failed: %s. Retrying in 60s.", exc)
+                status.event("error", f"Couldn't join {name} yet: {exc}. Retrying in 1 minute.")
                 _wait(context, end, 60)
                 continue
 
-        if meeting_still_running(page):
+        in_call = not page.is_closed() and bool(_first_visible(page, LEAVE_BUTTON))
+        in_lobby = not in_call and not page.is_closed() and _page_has_text(page, LOBBY_TEXT)
+        new_state = "in_meeting" if in_call else "lobby" if in_lobby else None
+        if new_state and new_state != state:
+            state = new_state
+            status.set_state(state)
+            if state == "in_meeting":
+                status.event("joined", f"{'Rejoined' if joined_once else 'Joined'} {name} (mic and camera off).")
+                joined_once = True
+            else:
+                status.event("lobby", f"Waiting in the lobby of {name} for the teacher to let you in.")
+
+        if new_state:
             gone_since = None
+            if pk_now() >= next_checkin:
+                log.info("Still %s", "in the meeting" if in_call else "waiting in the lobby")
+                next_checkin = pk_now() + timedelta(minutes=10)
+            status.heartbeat()
         else:
             # Teams can briefly hide its toolbar; only act after 90s of no call UI.
             gone_since = gone_since or pk_now()
             if (pk_now() - gone_since).total_seconds() > 90:
                 drops += 1
+                state = None
                 if drops > MAX_REJOINS:
                     log.info("Meeting has ended; not rejoining again")
+                    status.event("left", f"{name} meeting ended, so the app left.")
+                    page = None
                     break
                 log.info("Meeting seems to have ended or we were dropped; rejoining in 60s")
+                status.event("rejoining", f"Dropped from {name}. Rejoining in 1 minute.")
                 page = None
                 _wait(context, end, 60)
                 continue
@@ -272,7 +301,9 @@ def attend(context: BrowserContext, link: str, end: datetime, settings: Settings
 
     if page is not None:
         leave_meeting(page)
+        status.event("left", f"{name} is over. Left the meeting.")
     log.info("Class over")
+    status.set_state("idle")
 
 
 def _wait(context: BrowserContext, end: datetime, seconds: int) -> None:

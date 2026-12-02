@@ -1,0 +1,166 @@
+// WhatsApp bot for Teams Auto-Join.
+// Link it once by scanning the QR code (WhatsApp > Linked devices > Link a device). Then send
+// "status", "today", "schedule", "next", "history" or "log" in your "Message yourself" chat
+// (or from a number listed in config.json "owners"), and it messages you when classes are joined or left.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const qrcodeTerminal = require('qrcode-terminal');
+const QRCode = require('qrcode');
+const { Client, LocalAuth } = require('whatsapp-web.js');
+const R = require('./replies');
+
+const DIR = __dirname;
+const CONFIG_FILE = path.join(DIR, 'config.json');
+const STATE_FILE = path.join(DIR, '.bot-state.json');
+const QR_FILE = path.join(DIR, 'qr.png');
+
+function loadJson(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+const config = Object.assign(
+  { owners: [], chrome_path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', notify: true },
+  loadJson(path.join(DIR, 'config.example.json'), {}),
+  loadJson(CONFIG_FILE, {}),
+);
+const ownerNumbers = (config.owners || []).map((n) => String(n).replace(/\D/g, '')).filter(Boolean);
+const botState = loadJson(STATE_FILE, {});
+
+function log(...args) {
+  const t = R.pkNow().toISOString().replace('T', ' ').slice(0, 19);
+  console.log(`${t} PKT `, ...args);
+}
+
+function saveState() {
+  try {
+    fs.writeFileSync(STATE_FILE, JSON.stringify(botState));
+  } catch { /* not critical */ }
+}
+
+const puppeteer = { headless: true, args: ['--no-sandbox', '--disable-gpu'] };
+if (config.chrome_path && fs.existsSync(config.chrome_path)) puppeteer.executablePath = config.chrome_path;
+
+const client = new Client({
+  authStrategy: new LocalAuth({ dataPath: path.join(DIR, '.wwebjs_auth') }),
+  puppeteer,
+});
+
+client.on('qr', async (qr) => {
+  log('Scan this QR code with WhatsApp: Settings > Linked devices > Link a device');
+  qrcodeTerminal.generate(qr, { small: true });
+  try {
+    await QRCode.toFile(QR_FILE, qr, { width: 400, margin: 2 });
+    log(`QR code also saved to ${QR_FILE}. It changes every ~20 seconds until scanned.`);
+  } catch (e) {
+    log('Could not save qr.png:', e.message);
+  }
+});
+
+client.on('authenticated', () => log('WhatsApp linked.'));
+client.on('auth_failure', (m) => log('WhatsApp sign-in failed:', m, '- delete the .wwebjs_auth folder and scan again.'));
+
+let me = null; // our own WhatsApp id, e.g. 923001234567@c.us
+
+client.on('ready', async () => {
+  me = client.info.wid._serialized;
+  try { fs.unlinkSync(QR_FILE); } catch { /* already gone */ }
+  log(`Ready as +${client.info.wid.user}. Send "help" in your "Message yourself" chat.`);
+  // Don't replay old events on first start.
+  if (botState.lastEventId === undefined) {
+    const st = R.readStatus();
+    botState.lastEventId = st && st.events && st.events.length ? st.events[st.events.length - 1].id : 0;
+    saveState();
+  }
+  await sendToOwners(`${R.BOT_MARK} Bot connected. Send *help* to see what I can do.`);
+  setInterval(checkForNews, 15000);
+});
+
+client.on('disconnected', (reason) => {
+  log('Disconnected from WhatsApp:', reason, '- restarting.');
+  process.exit(1); // whatsapp.bat starts it again
+});
+
+async function isOwnerMessage(msg) {
+  if (msg.fromMe) {
+    // Only commands typed in "Message yourself", never in chats with other people.
+    if (msg.to === me || msg.to === msg.from) return true;
+    try {
+      const chat = await msg.getChat();
+      return chat.id.user === client.info.wid.user || (chat.id.server === 'lid' && msg.to === msg.from);
+    } catch {
+      return false;
+    }
+  }
+  if (!ownerNumbers.length) return false;
+  try {
+    const contact = await msg.getContact();
+    return ownerNumbers.includes(String(contact.number || '').replace(/\D/g, ''));
+  } catch {
+    return false;
+  }
+}
+
+client.on('message_create', async (msg) => {
+  try {
+    const body = msg.body || '';
+    if (!body || body.startsWith(R.BOT_MARK)) return; // ignore our own replies
+    if (!(await isOwnerMessage(msg))) return;
+    const reply = R.replyFor(body);
+    if (!reply) return;
+    log(`Command "${body.trim().slice(0, 30)}"`);
+    const chat = await msg.getChat();
+    await chat.sendMessage(reply);
+  } catch (e) {
+    log('Error answering a message:', e.message);
+  }
+});
+
+async function sendToOwners(text) {
+  const targets = [me, ...ownerNumbers.map((n) => `${n}@c.us`)].filter(Boolean);
+  for (const t of [...new Set(targets)]) {
+    try {
+      await client.sendMessage(t, text);
+    } catch (e) {
+      log(`Could not message ${t}:`, e.message);
+    }
+  }
+}
+
+async function checkForNews() {
+  const st = R.readStatus();
+  if (!st) return;
+  // New events from the auto-join app (joined, left, dropped, errors, ...)
+  const events = st.events || [];
+  const maxId = events.length ? events[events.length - 1].id : 0;
+  if (maxId < (botState.lastEventId || 0)) botState.lastEventId = maxId; // status.json was reset
+  const fresh = events.filter((e) => e.id > (botState.lastEventId || 0));
+  for (const ev of fresh) {
+    if (config.notify) await sendToOwners(R.eventMessage(ev));
+    botState.lastEventId = ev.id;
+    saveState();
+  }
+  // Tell the user if the app stops (or comes back).
+  const alive = R.appAlive(st);
+  if (botState.alive === undefined) botState.alive = alive;
+  if (alive !== botState.alive) {
+    botState.alive = alive;
+    saveState();
+    if (config.notify) {
+      await sendToOwners(alive
+        ? `${R.BOT_MARK} ▶️ The auto-join app is running again.`
+        : `${R.BOT_MARK} ⚠️ The auto-join app has stopped responding. Check start.bat on the server.`);
+    }
+  }
+}
+
+log('Starting WhatsApp bot...');
+client.initialize().catch((e) => {
+  log('Could not start WhatsApp:', e.message);
+  process.exit(1);
+});

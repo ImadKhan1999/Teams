@@ -5,3 +5,11 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+status.json
+status.tmp
+whatsapp-bot/node_modules/
+whatsapp-bot/.wwebjs_auth/
+whatsapp-bot/.wwebjs_cache/
+whatsapp-bot/config.json
+whatsapp-bot/qr.png
+whatsapp-bot/.bot-state.json

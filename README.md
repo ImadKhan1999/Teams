@@ -42,6 +42,30 @@ If it ever stops it restarts itself after 30 seconds. Everything it does is writ
 3. Make sure the server never sleeps: `powercfg /change standby-timeout-ac 0`.
 4. Check `autojoin.log` after the first class. If it says *Not signed in to the LMS*, run `login.bat` again.
 
+## WhatsApp bot
+
+Check on the app from your phone, and get a WhatsApp message when it joins, leaves, gets dropped or hits a problem.
+Needs [Node.js](https://nodejs.org) 18+ on the PC/server.
+
+1. Double-click **`whatsapp.bat`** (first time it installs itself). A QR code appears in the window
+   (also saved as `whatsapp-bot\qr.png`).
+2. On your phone: WhatsApp → Settings → **Linked devices** → **Link a device**, and scan it.
+3. Open your **"Message yourself"** chat in WhatsApp and send **help**.
+
+| Send | You get |
+| --- | --- |
+| `status` | Is it in class right now, since when, next class |
+| `today` | Today's classes |
+| `schedule` | All upcoming classes |
+| `next` | The next class and how long until it |
+| `history` | Recent joins / leaves / problems |
+| `log` | Last lines of `autojoin.log` |
+
+The bot only answers in your own "Message yourself" chat. To control it from another number, put that
+number in `whatsapp-bot\config.json`, e.g. `"owners": ["923001234567"]`. Leave `whatsapp.bat` running
+next to `start.bat`. WhatsApp's linked-devices feature is used through WhatsApp Web; this is not an
+official WhatsApp API.
+
 ## Commands
 
 Run these in the folder after `install.bat` (`.venv\Scripts\activate` first):

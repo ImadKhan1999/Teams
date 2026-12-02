@@ -1,0 +1,85 @@
+"""Live status file (status.json) that the WhatsApp bot and other tools read.
+
+{
+  "state": "idle" | "joining" | "lobby" | "in_meeting" | "error",
+  "class": "Phonetics And Phonology WORKSHOP03" | null,
+  "class_start": "...", "class_end": "...",
+  "since": "2026-12-02 20:43:45",       # when the state last changed (PKT)
+  "updated": "2026-12-02 21:20:05",     # heartbeat; stale means the app isn't running
+  "upcoming": [{"name", "start", "end"}],
+  "events": [{"id": 12, "time", "kind": "joined"|"lobby"|"left"|"rejoining"|"error"|"started", "text"}]
+}
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from pathlib import Path
+
+from .schedule import Occurrence
+from .schedule import now as pk_now
+
+STATUS_FILE = Path(__file__).resolve().parent.parent / "status.json"
+MAX_EVENTS = 50
+FMT = "%Y-%m-%d %H:%M:%S"
+
+_lock = threading.Lock()
+_status: dict = {"state": "idle", "class": None, "since": None, "updated": None, "upcoming": [], "events": []}
+
+
+def _load() -> None:
+    try:
+        old = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+        _status["events"] = old.get("events", [])[-MAX_EVENTS:]
+    except Exception:  # noqa: BLE001 - first run or unreadable file
+        pass
+
+
+_load()
+
+
+def _write() -> None:
+    _status["updated"] = pk_now().strftime(FMT)
+    tmp = STATUS_FILE.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(_status, indent=2), encoding="utf-8")
+        os.replace(tmp, STATUS_FILE)
+    except OSError:
+        pass  # status is a convenience; never let it break joining
+
+
+def heartbeat() -> None:
+    with _lock:
+        _write()
+
+
+def set_state(state: str, occ: Occurrence | None = None) -> None:
+    with _lock:
+        if state != _status.get("state") or (occ and occ.name != _status.get("class")):
+            _status["since"] = pk_now().strftime(FMT)
+        _status["state"] = state
+        if occ is not None:
+            _status["class"] = occ.name
+            _status["class_start"] = occ.start.strftime(FMT)
+            _status["class_end"] = occ.end.strftime(FMT)
+        elif state == "idle":
+            _status["class"] = _status["class_start"] = _status["class_end"] = None
+        _write()
+
+
+def event(kind: str, text: str) -> None:
+    with _lock:
+        last_id = _status["events"][-1]["id"] if _status["events"] else 0
+        _status["events"].append({"id": last_id + 1, "time": pk_now().strftime(FMT), "kind": kind, "text": text})
+        _status["events"] = _status["events"][-MAX_EVENTS:]
+        _write()
+
+
+def set_upcoming(occs: list[Occurrence]) -> None:
+    with _lock:
+        _status["upcoming"] = [
+            {"name": o.name, "start": o.start.strftime(FMT), "end": o.end.strftime(FMT)} for o in occs
+        ]
+        _write()
