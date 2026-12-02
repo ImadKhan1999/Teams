@@ -85,12 +85,27 @@ def cmd_login(args) -> int:
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         if settings.use_lms:
             page.goto(f"{settings.lms_url.rstrip('/')}/my/courses.php")
-            print("1. Sign in to the LMS with your Microsoft account (tick 'Stay signed in').")
-            input("   When you can see your courses, press Enter here... ")
-        page.goto(TEAMS_HOME)
-        print("2. Teams should now open signed in. If it asks, sign in with the same account.")
-        input("   When you can see Teams, press Enter here to save and close... ")
-        ctx.close()
+            ctx.new_page().goto(TEAMS_HOME)
+            page.bring_to_front()
+        else:
+            page.goto(TEAMS_HOME)
+        print("A browser window opened with two tabs: the LMS and Teams.")
+        print("1. Sign in to the LMS with your Microsoft account (tick 'Stay signed in').")
+        print("2. Switch to the Teams tab and check it opens signed in (sign in there too if it asks).")
+        print("3. When both look right, CLOSE THE BROWSER WINDOW. Your sign-in is saved.")
+        # Keep Playwright responsive while waiting (blocking on input() here freezes new pages).
+        while True:
+            open_pages = [p for p in ctx.pages if not p.is_closed()]
+            if not open_pages:
+                break
+            try:
+                open_pages[0].wait_for_timeout(1000)
+            except Exception:  # noqa: BLE001 - window closed
+                break
+        try:
+            ctx.close()
+        except Exception:  # noqa: BLE001
+            pass
     print("Saved. The app will reuse this sign-in.")
     return 0
 

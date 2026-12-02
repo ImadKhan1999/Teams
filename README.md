@@ -17,9 +17,9 @@ A small Windows app that joins your Microsoft Teams classes for you at class tim
 1. Install **Python 3.10+** from <https://www.python.org/downloads/> and tick **Add python.exe to PATH**.
 2. Download this folder (Code → Download ZIP) and unzip it somewhere, e.g. `Documents\Teams`.
 3. Double-click **`install.bat`**.
-4. Double-click **`login.bat`**. An Edge window opens:
-   sign in to the LMS with your Microsoft account (tick *Stay signed in*), press Enter in the black window,
-   check Teams opens signed in, press Enter again. This sign-in is saved in the `browser-profile` folder
+4. Double-click **`login.bat`**. A browser window opens with two tabs, the LMS and Teams.
+   Sign in to the LMS with your Microsoft account (tick *Stay signed in*), check the Teams tab is signed in,
+   then **close the browser window**. This sign-in is saved in the `browser-profile` folder
    and is separate from your normal browser.
 
 ## Every day

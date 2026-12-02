@@ -251,7 +251,7 @@ def attend(context: BrowserContext, link: str, end: datetime, settings: Settings
                 gone_since = None
             except Exception as exc:  # noqa: BLE001
                 log.warning("Join failed: %s. Retrying in 60s.", exc)
-                _sleep_until(end, 60)
+                _wait(context, end, 60)
                 continue
 
         if meeting_still_running(page):
@@ -266,15 +266,27 @@ def attend(context: BrowserContext, link: str, end: datetime, settings: Settings
                     break
                 log.info("Meeting seems to have ended or we were dropped; rejoining in 60s")
                 page = None
-                _sleep_until(end, 60)
+                _wait(context, end, 60)
                 continue
-        _sleep_until(end, 30)
+        _wait(context, end, 30)
 
     if page is not None:
         leave_meeting(page)
     log.info("Class over")
 
 
-def _sleep_until(end: datetime, seconds: int) -> None:
-    remaining = (end - pk_now()).total_seconds()
-    _time.sleep(max(0.0, min(seconds, remaining)))
+def _wait(context: BrowserContext, end: datetime, seconds: int) -> None:
+    """Wait up to `seconds` (not past `end`) while keeping the browser responsive.
+
+    Never use time.sleep() while a browser is open: Playwright's sync API only answers the browser
+    while it is running, and new tabs, iframes and workers (which Teams uses heavily) stall until it does.
+    """
+    remaining = max(0.0, min(seconds, (end - pk_now()).total_seconds()))
+    pages = [p for p in context.pages if not p.is_closed()]
+    try:
+        if pages:
+            pages[0].wait_for_timeout(remaining * 1000)
+            return
+    except Exception:  # noqa: BLE001 - page closed while waiting
+        pass
+    _time.sleep(remaining)
