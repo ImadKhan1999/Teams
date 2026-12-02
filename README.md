@@ -59,6 +59,7 @@ Needs [Node.js](https://nodejs.org) 18+ on the PC/server.
 | `schedule` | All upcoming classes |
 | `next` | The next class and how long until it |
 | `history` | Recent joins / leaves / problems |
+| `ss` or `screenshot` | A picture of the class window right now |
 | `log` | Last lines of `autojoin.log` |
 
 The bot only answers in your own "Message yourself" chat. To control it from another number, put that

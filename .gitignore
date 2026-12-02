@@ -14,3 +14,5 @@ whatsapp-bot/config.json
 whatsapp-bot/qr.png
 whatsapp-bot/.bot-state.json
 whatsapp-bot/bot.log*
+screenshot.request
+screenshot*.png

@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const qrcodeTerminal = require('qrcode-terminal');
 const QRCode = require('qrcode');
-const { Client, LocalAuth } = require('whatsapp-web.js');
+const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
 const R = require('./replies');
 
 const DIR = __dirname;
@@ -155,7 +155,8 @@ client.on('message_create', async (msg) => {
     const body = msg.body || '';
     if (!body || body.startsWith(R.BOT_MARK)) return; // ignore our own replies
     if ((msg.from || '').endsWith('@g.us') || (msg.to || '').endsWith('@g.us')) return; // never answer in groups
-    const reply = R.replyFor(body);
+    const wantsShot = R.isScreenshotCommand(body);
+    const reply = wantsShot ? 'screenshot' : R.replyFor(body);
     if (!reply) return;
     if (!(await isOwnerMessage(msg))) {
       if (!msg.fromMe) log(`Ignored "${body.trim().slice(0, 20)}" from ${msg.from} (number ${await senderNumber(msg) || 'unknown'} is not in owners)`);
@@ -163,11 +164,42 @@ client.on('message_create', async (msg) => {
     }
     log(`Command "${body.trim().slice(0, 30)}"`);
     const chat = await msg.getChat();
-    await chat.sendMessage(reply);
+    if (wantsShot) await sendScreenshot(chat);
+    else await chat.sendMessage(reply);
   } catch (e) {
     log('Error answering a message:', e.message);
   }
 });
+
+// Ask the auto-join app for a picture of its class window, then send it.
+async function sendScreenshot(chat) {
+  const st = R.readStatus();
+  if (!st || !R.appAlive(st)) {
+    await chat.sendMessage(`${R.BOT_MARK} The auto-join app isn't running, so there's no class window to capture.`);
+    return;
+  }
+  if (!['in_meeting', 'lobby', 'joining'].includes(st.state)) {
+    await chat.sendMessage(`${R.BOT_MARK} Not in a class right now, so there's nothing to capture.\n` + R.replyFor('next', st).replace(R.BOT_MARK + ' ', ''));
+    return;
+  }
+  const asked = Date.now();
+  try { fs.unlinkSync(R.SCREENSHOT_FILE); } catch { /* none yet */ }
+  fs.writeFileSync(R.SCREENSHOT_REQUEST, String(asked));
+  for (let i = 0; i < 25; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    if (fs.existsSync(R.SCREENSHOT_FILE)) {
+      await new Promise((r) => setTimeout(r, 300)); // let the file finish writing
+      const media = MessageMedia.fromFilePath(R.SCREENSHOT_FILE);
+      const now = R.pkNow();
+      const hh = now.getUTCHours();
+      const t = `${((hh + 11) % 12) + 1}:${String(now.getUTCMinutes()).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`;
+      await chat.sendMessage(media, { caption: `${R.BOT_MARK} ${st.class || 'Class'} at ${t} PKT` });
+      return;
+    }
+  }
+  try { fs.unlinkSync(R.SCREENSHOT_REQUEST); } catch { /* app may have taken it */ }
+  await chat.sendMessage(`${R.BOT_MARK} The app didn't send a screenshot in time (it may be busy joining). Try again in a minute.`);
+}
 
 async function sendToOwners(text) {
   const targets = [me, ...ownerNumbers.map((n) => `${n}@c.us`)].filter(Boolean);

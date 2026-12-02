@@ -312,12 +312,19 @@ def _wait(context: BrowserContext, end: datetime, seconds: int) -> None:
     Never use time.sleep() while a browser is open: Playwright's sync API only answers the browser
     while it is running, and new tabs, iframes and workers (which Teams uses heavily) stall until it does.
     """
-    remaining = max(0.0, min(seconds, (end - pk_now()).total_seconds()))
-    pages = [p for p in context.pages if not p.is_closed()]
-    try:
-        if pages:
-            pages[0].wait_for_timeout(remaining * 1000)
+    from . import status
+
+    deadline = _time.monotonic() + max(0.0, min(seconds, (end - pk_now()).total_seconds()))
+    while True:
+        left = deadline - _time.monotonic()
+        if left <= 0:
             return
-    except Exception:  # noqa: BLE001 - page closed while waiting
-        pass
-    _time.sleep(remaining)
+        pages = [p for p in context.pages if not p.is_closed()]
+        if not pages:
+            _time.sleep(left)
+            return
+        try:
+            status.serve_screenshot(pages[0])  # answers a WhatsApp "ss" request within ~2 seconds
+            pages[0].wait_for_timeout(min(2.0, left) * 1000)
+        except Exception:  # noqa: BLE001 - page closed while waiting
+            _time.sleep(min(2.0, max(0.0, left)))

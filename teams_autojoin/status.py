@@ -22,6 +22,9 @@ from .schedule import Occurrence
 from .schedule import now as pk_now
 
 STATUS_FILE = Path(__file__).resolve().parent.parent / "status.json"
+# The WhatsApp bot creates SCREENSHOT_REQUEST; the app answers by saving SCREENSHOT_FILE and deleting the request.
+SCREENSHOT_REQUEST = STATUS_FILE.with_name("screenshot.request")
+SCREENSHOT_FILE = STATUS_FILE.with_name("screenshot.png")
 MAX_EVENTS = 50
 FMT = "%Y-%m-%d %H:%M:%S"
 
@@ -83,3 +86,21 @@ def set_upcoming(occs: list[Occurrence]) -> None:
             {"name": o.name, "start": o.start.strftime(FMT), "end": o.end.strftime(FMT)} for o in occs
         ]
         _write()
+
+
+def serve_screenshot(page) -> bool:
+    """If a screenshot was requested, save the class window to screenshot.png. Returns True if one was taken."""
+    if not SCREENSHOT_REQUEST.exists():
+        return False
+    tmp = SCREENSHOT_FILE.with_name("screenshot.tmp.png")
+    try:
+        page.screenshot(path=str(tmp), timeout=15_000)
+        os.replace(tmp, SCREENSHOT_FILE)
+        return True
+    except Exception:  # noqa: BLE001 - the bot times out and says so
+        return False
+    finally:
+        try:
+            SCREENSHOT_REQUEST.unlink()
+        except OSError:
+            pass

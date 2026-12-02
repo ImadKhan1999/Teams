@@ -48,3 +48,9 @@ test('bot messages are marked so the bot ignores them', () => {
   assert.ok(R.replyFor('help', st, now).startsWith(R.BOT_MARK));
   assert.ok(R.eventMessage(st.events[0]).startsWith(R.BOT_MARK + ' ✅'));
 });
+
+test('screenshot commands', () => {
+  for (const c of ['ss', 'SS', 'Screenshot', '/ss', 'screen shot']) assert.ok(R.isScreenshotCommand(c), c);
+  assert.ok(!R.isScreenshotCommand('ss please later'));
+  assert.match(R.HELP, /\*ss\*/);
+});

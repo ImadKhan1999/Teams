@@ -7,6 +7,8 @@ const path = require('path');
 const APP_DIR = path.resolve(__dirname, '..');
 const STATUS_FILE = path.join(APP_DIR, 'status.json');
 const LOG_FILE = path.join(APP_DIR, 'autojoin.log');
+const SCREENSHOT_REQUEST = path.join(APP_DIR, 'screenshot.request');
+const SCREENSHOT_FILE = path.join(APP_DIR, 'screenshot.png');
 const BOT_MARK = '🤖'; // every bot message starts with this, so the bot never answers itself
 const STALE_MINUTES = 5;
 
@@ -145,9 +147,15 @@ Send one of these:
 • *schedule*: all upcoming classes
 • *next*: the next class
 • *history*: recent joins and leaves
+• *ss* or *screenshot*: picture of the class right now
 • *log*: last lines of the app's log
 • *help*: this list
 I also message you when I join, leave, get dropped, or hit a problem.`;
+
+function isScreenshotCommand(text) {
+  const cmd = (text || '').trim().toLowerCase().replace(/^[\/!.]/, '');
+  return ['ss', 'screenshot', 'screen shot', 'screen', 'pic', 'snap'].includes(cmd);
+}
 
 function replyFor(text, st = readStatus(), now = pkNow()) {
   const cmd = (text || '').trim().toLowerCase().replace(/^[\/!.]/, '').split(/\s+/)[0];
@@ -177,6 +185,6 @@ function eventMessage(ev) {
 }
 
 module.exports = {
-  BOT_MARK, STATUS_FILE, LOG_FILE, parse, pkNow, readStatus, appAlive, replyFor, eventMessage,
+  BOT_MARK, STATUS_FILE, LOG_FILE, SCREENSHOT_REQUEST, SCREENSHOT_FILE, isScreenshotCommand, parse, pkNow, readStatus, appAlive, replyFor, eventMessage,
   statusReply, scheduleReply, nextReply, logReply, historyReply, HELP,
 };
