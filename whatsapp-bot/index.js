@@ -128,22 +128,39 @@ async function isOwnerMessage(msg) {
     }
   }
   if (!ownerNumbers.length) return false;
+  return ownerNumbers.includes(await senderNumber(msg));
+}
+
+// Phone number (digits only) of whoever sent a message. Newer WhatsApp often hides it behind a
+// private "lid" id, so try several ways to recover it.
+async function senderNumber(msg) {
+  const id = msg.author || msg.from || '';
+  if (id.endsWith('@c.us')) return id.split('@')[0];
+  try {
+    if (typeof client.getContactLidAndPhone === 'function') {
+      const [info] = await client.getContactLidAndPhone([id]);
+      if (info && info.pn) return String(info.pn).split('@')[0].replace(/\D/g, '');
+    }
+  } catch { /* fall through */ }
   try {
     const contact = await msg.getContact();
-    return ownerNumbers.includes(String(contact.number || '').replace(/\D/g, ''));
-  } catch {
-    return false;
-  }
+    if (contact.number) return String(contact.number).replace(/\D/g, '');
+    if (contact.id && contact.id.server === 'c.us') return contact.id.user;
+  } catch { /* fall through */ }
+  return '';
 }
 
 client.on('message_create', async (msg) => {
   try {
     const body = msg.body || '';
     if (!body || body.startsWith(R.BOT_MARK)) return; // ignore our own replies
+    if ((msg.from || '').endsWith('@g.us') || (msg.to || '').endsWith('@g.us')) return; // never answer in groups
     const reply = R.replyFor(body);
-    if (reply && msg.fromMe) log(`Saw "${body.trim().slice(0, 20)}" from=${msg.from} to=${msg.to}`);
-    if (!(await isOwnerMessage(msg))) return;
     if (!reply) return;
+    if (!(await isOwnerMessage(msg))) {
+      if (!msg.fromMe) log(`Ignored "${body.trim().slice(0, 20)}" from ${msg.from} (number ${await senderNumber(msg) || 'unknown'} is not in owners)`);
+      return;
+    }
     log(`Command "${body.trim().slice(0, 30)}"`);
     const chat = await msg.getChat();
     await chat.sendMessage(reply);
