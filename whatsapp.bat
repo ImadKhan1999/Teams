@@ -1,6 +1,7 @@
 @echo off
 cd /d "%~dp0whatsapp-bot"
 title Teams Auto-Join WhatsApp bot
+mode con: cols=110 lines=50
 where node >nul 2>nul || (echo Node.js is not installed. Get it from https://nodejs.org & pause & exit /b 1)
 if not exist node_modules (
   echo Installing the WhatsApp bot, one time only...
