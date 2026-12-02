@@ -51,12 +51,29 @@ const client = new Client({
   puppeteer,
 });
 
+// Clear the window and print the QR in the middle, with space above it, so it's easy to scan.
+function showQr(qr) {
+  qrcodeTerminal.generate(qr, { small: true }, (art) => {
+    const cols = process.stdout.columns || 80;
+    const rows = process.stdout.rows || 40;
+    const lines = art.replace(/\s+$/, '').split('\n');
+    const width = Math.max(...lines.map((l) => l.length));
+    const pad = ' '.repeat(Math.max(0, Math.floor((cols - width) / 2)));
+    const title = 'Scan with WhatsApp: Settings > Linked devices > Link a device';
+    const top = Math.max(2, Math.floor((rows - lines.length - 4) / 2));
+    console.clear();
+    process.stdout.write('\n'.repeat(top));
+    console.log(' '.repeat(Math.max(0, Math.floor((cols - title.length) / 2))) + title + '\n');
+    for (const l of lines) console.log(pad + l);
+    console.log('\n' + ' '.repeat(Math.max(0, Math.floor((cols - 40) / 2))) + 'The code changes every ~20 seconds.\n');
+  });
+}
+
 client.on('qr', async (qr) => {
-  log('Scan this QR code with WhatsApp: Settings > Linked devices > Link a device');
-  qrcodeTerminal.generate(qr, { small: true });
+  showQr(qr);
   try {
     await QRCode.toFile(QR_FILE, qr, { width: 400, margin: 2 });
-    log(`QR code also saved to ${QR_FILE}. It changes every ~20 seconds until scanned.`);
+    // qr.png holds the same code, for scanning from an image viewer
   } catch (e) {
     log('Could not save qr.png:', e.message);
   }
