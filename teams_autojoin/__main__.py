@@ -155,8 +155,14 @@ def cmd_run(args) -> int:
         settings.headless = settings.headless or getattr(args, "headless", False)
         if settings.use_lms and now - last_scan > timedelta(hours=settings.lms_rescan_hours):
             try:
-                lms_cache = _scan_lms(settings)
+                found = _scan_lms(settings)
                 last_scan = now
+                if not found:
+                    # Usually a hiccup (e.g. Chrome just updated). Keep what we had and try again in 10 minutes.
+                    log.warning("The LMS scan found no classes; trying again in 10 minutes")
+                    last_scan = now - timedelta(hours=settings.lms_rescan_hours) + timedelta(minutes=10)
+                    found = lms_cache or []
+                lms_cache = found
             except Exception as exc:  # noqa: BLE001
                 log.error("Could not read the LMS: %s", exc)
                 status.event("error", f"Couldn't read the LMS: {exc}")
