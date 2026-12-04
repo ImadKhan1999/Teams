@@ -1,0 +1,7 @@
+<!doctype html><title>Meeting</title>
+<p>In class</p>
+<button id="callingButtons-showMoreBtn" aria-label="More" onclick="document.getElementById('menu').hidden=false">More</button>
+<div id="menu" role="menu" hidden>
+  <div role="menuitem" onclick="document.body.dataset.video='off'; this.parentNode.hidden=true">Turn off incoming video</div>
+</div>
+<button id="hangup-button" aria-label="Leave" onclick="document.title='left'; this.remove()">Leave</button>

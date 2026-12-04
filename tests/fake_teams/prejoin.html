@@ -1,0 +1,7 @@
+<!doctype html><title>Pre-join</title>
+<div role="switch" data-tid="toggle-video" aria-label="Camera" aria-checked="true" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true')">cam</div>
+<div role="switch" title="Microphone" aria-checked="true" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true')">mic</div>
+<button data-tid="prejoin-join-button" onclick="
+  const cam=document.querySelector('[data-tid=toggle-video]').getAttribute('aria-checked');
+  const mic=document.querySelector('[title=Microphone]').getAttribute('aria-checked');
+  location.href='meeting.html?cam='+cam+'&mic='+mic">Join now</button>
