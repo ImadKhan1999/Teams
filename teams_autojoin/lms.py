@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 
 from playwright.sync_api import BrowserContext, Page
 
+from .quiz_extractor import QuizInfo, parse_quiz_landing_text
 from .schedule import Occurrence, Settings
 
 log = logging.getLogger("teams_autojoin")
@@ -65,6 +66,25 @@ def parse_activity(act: dict, course_name: str, base_url: str, settings: Setting
     )
 
 
+def parse_quiz_activity(act: dict, course_name: str, base_url: str) -> QuizInfo | None:
+    """Turn one LMS quiz or quiz-LTI activity into a QuizInfo descriptor."""
+    mod = (act.get("mod") or "").lower()
+    name = (act.get("name") or "").strip()
+    act_id = act.get("id")
+    if not act_id:
+        return None
+    if mod == "quiz" or (mod == "lti" and "quiz" in name.lower()):
+        source_type = "lti_quiz" if mod == "lti" else "moodle_quiz"
+        return QuizInfo(
+            quiz_id=f"{source_type}:{act_id}",
+            title=name or "QUIZ",
+            course=course_name,
+            url=f"{base_url}/mod/{mod}/view.php?id={act_id}",
+            source_type=source_type,
+        )
+    return None
+
+
 def _signed_in(page: Page) -> bool:
     return "login.microsoftonline.com" not in page.url and "/login/" not in page.url
 
@@ -75,8 +95,54 @@ def _course_name(page: Page) -> str:
     return title.split("|")[-1].strip().title() or title
 
 
-def scan_lms(context: BrowserContext, settings: Settings) -> list[Occurrence]:
-    """Visit every enrolled course and collect upcoming classes."""
+def _inspect_quiz_page(page: Page, raw_quiz: QuizInfo, settings: Settings) -> QuizInfo:
+    """Read-only inspection of an LMS/LTI quiz landing page (never starts a graded attempt)."""
+    try:
+        page.goto(raw_quiz.url, wait_until="domcontentloaded", timeout=45_000)
+        page.wait_for_timeout(2000)
+        if raw_quiz.source_type == "lti_quiz":
+            try:
+                page.wait_for_url("**/quiz.aiou.edu.pk/**", timeout=15_000)
+                for _ in range(12):
+                    txt_now = page.inner_text("body") if page.locator("body").count() else ""
+                    if any(k in txt_now for k in ("Start Attempt", "Re-attempt", "Continue", "No Attempts", "Quiz Not Started")):
+                        break
+                    page.wait_for_timeout(1000)
+            except Exception:  # noqa: BLE001
+                pass
+        body = page.inner_text("#region-main") if page.locator("#region-main").count() else page.inner_text("body")
+        info = parse_quiz_landing_text(body, page.url, raw_quiz.course, raw_quiz.title)
+        info.quiz_id = raw_quiz.quiz_id
+        # Keep the LMS LTI launch URL (mod/lti/view.php?id=...) so later runs get a fresh LTI session;
+        # navigating directly to quiz.aiou.edu.pk/mod/quiz/view/... fails with "Quiz Not Found".
+        if raw_quiz.source_type == "lti_quiz":
+            info.url = raw_quiz.url
+        from .quiz_extractor import extract_review_scores
+        from .quiz_solver import solved_quiz_map, solve_from_page
+
+        sc = extract_review_scores(page) if ("re-attempt" in body.lower() or "attempt quiz again" in body.lower() or "grade/" in body.lower()) else {}
+        if sc.get("attempts"):
+            info.solved = True
+            info.status = "completed"
+            info.score_display = str(sc.get("score_display") or "")
+        else:
+            hist_map = solved_quiz_map()
+            prev = hist_map.get(info.quiz_id) or hist_map.get(info.url)
+            if prev:
+                info.solved = True
+                info.status = "completed"
+                info.score_display = str((prev.get("score") or {}).get("score_display") or "")
+
+        if settings.quiz_auto_solve_in_progress:
+            solve_from_page(page, settings, course_hint=info.course, title_hint=info.title)
+        return info
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not inspect quiz %s (%s): %s", raw_quiz.title, raw_quiz.url, exc)
+        return raw_quiz
+
+
+def scan_lms_with_quizzes(context: BrowserContext, settings: Settings) -> tuple[list[Occurrence], list[QuizInfo]]:
+    """Visit every enrolled course and collect upcoming classes and available quizzes."""
     base = settings.lms_url.rstrip("/")
     page = context.new_page()
     try:
@@ -96,6 +162,7 @@ def scan_lms(context: BrowserContext, settings: Settings) -> list[Occurrence]:
             courses = [f"{base}/course/view.php?id={i}" for i in ids if i.isdigit() and i != "1"]
 
         found: list[Occurrence] = []
+        raw_quizzes: list[QuizInfo] = []
         for url in courses:
             page.goto(url, wait_until="domcontentloaded", timeout=60_000)
             name = _course_name(page)
@@ -103,7 +170,22 @@ def scan_lms(context: BrowserContext, settings: Settings) -> list[Occurrence]:
                 occ = parse_activity(act, name, base, settings)
                 if occ:
                     found.append(occ)
-        log.info("LMS: found %d classes in %d courses", len(found), len(courses))
-        return found
+                elif settings.quiz_detect:
+                    qz = parse_quiz_activity(act, name, base)
+                    if qz:
+                        raw_quizzes.append(qz)
+
+        quizzes: list[QuizInfo] = []
+        if settings.quiz_detect and raw_quizzes:
+            for rq in raw_quizzes:
+                quizzes.append(_inspect_quiz_page(page, rq, settings))
+        log.info("LMS: found %d classes and %d quizzes in %d courses", len(found), len(quizzes), len(courses))
+        return found, quizzes
     finally:
         page.close()
+
+
+def scan_lms(context: BrowserContext, settings: Settings) -> list[Occurrence]:
+    """Visit every enrolled course and collect upcoming classes."""
+    found, _ = scan_lms_with_quizzes(context, settings)
+    return found

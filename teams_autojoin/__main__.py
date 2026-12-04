@@ -34,17 +34,17 @@ def _setup_logging() -> None:
         log.addHandler(handler)
 
 
-def _scan_lms(settings: Settings) -> list[Occurrence]:
-    """Read classes from the LMS in a hidden browser window using the saved sign-in."""
+def _scan_lms(settings: Settings) -> tuple[list[Occurrence], list]:
+    """Read classes and quizzes from the LMS in a hidden browser window using the saved sign-in."""
     from playwright.sync_api import sync_playwright
 
     from .joiner import open_browser
-    from .lms import scan_lms
+    from .lms import scan_lms_with_quizzes
 
     with sync_playwright() as pw:
         ctx = open_browser(pw, PROFILE_DIR, settings, headless=True)
         try:
-            return scan_lms(ctx, settings)
+            return scan_lms_with_quizzes(ctx, settings)
         finally:
             ctx.close()
 
@@ -53,7 +53,11 @@ def _all_classes(args, now: datetime, lms_cache: list[Occurrence] | None = None)
     slots, settings = load_timetable(args.timetable)
     occs = weekly_occurrences(slots, now)
     if settings.use_lms:
-        occs += lms_cache if lms_cache is not None else _scan_lms(settings)
+        if lms_cache is not None:
+            occs += lms_cache
+        else:
+            found, _ = _scan_lms(settings)
+            occs += found
     return occs, settings
 
 
@@ -146,6 +150,7 @@ def cmd_run(args) -> int:
     status.set_state("idle")
     status.event("started", "Auto-join app started.")
     lms_cache: list[Occurrence] | None = None
+    seen_quizzes: dict[str, str] = {}
     last_scan = datetime.min
     done: set[tuple[str, datetime]] = set()
 
@@ -155,8 +160,17 @@ def cmd_run(args) -> int:
         settings.headless = settings.headless or getattr(args, "headless", False)
         if settings.use_lms and now - last_scan > timedelta(hours=settings.lms_rescan_hours):
             try:
-                found = _scan_lms(settings)
+                found, quizzes = _scan_lms(settings)
                 last_scan = now
+                if settings.quiz_detect:
+                    status.set_quizzes([q.to_dict() for q in quizzes])
+                    for q in quizzes:
+                        prev_status = seen_quizzes.get(q.quiz_id)
+                        if prev_status != q.status:
+                            seen_quizzes[q.quiz_id] = q.status
+                            if settings.quiz_notify and q.status in ("available", "in_progress"):
+                                window = f" (closes {q.close_time})" if q.close_time else ""
+                                status.event("quiz", f"Quiz {q.status}: {q.course} - {q.title}{window}")
                 if not found:
                     # Usually a hiccup (e.g. Chrome just updated). Keep what we had and try again in 10 minutes.
                     log.warning("The LMS scan found no classes; trying again in 10 minutes")
@@ -190,7 +204,144 @@ def cmd_run(args) -> int:
             nxt = upcoming([o for o in occs if (o.name, o.start) not in done], pk_now(), 1)
             if nxt:
                 log.info("Next class: %s at %s", nxt[0].name, f"{nxt[0].start:%a %I:%M %p}")
+        else:
+            req = status.consume_quiz_request()
+            if req:
+                _handle_quiz_request(req, settings)
         time.sleep(20)
+
+
+def _handle_quiz_request(req: dict, settings: Settings) -> None:
+    """Execute a WhatsApp-triggered solve/reattempt request when idle."""
+    from . import status
+    from .quiz_solver import format_quiz_report_text, resolve_quiz_entry, solve_from_url
+
+    target = str(req.get("target") or "").strip()
+    reattempt = bool(req.get("reattempt", False))
+    auto_submit = bool(req.get("auto_submit", True))
+    quizzes = status.get_quizzes()
+    if not quizzes and settings.use_lms:
+        _, found_q = _scan_lms(settings)
+        quizzes = [q.to_dict() for q in found_q]
+        status.set_quizzes(quizzes)
+
+    entry = resolve_quiz_entry(target, quizzes) if target and not target.startswith("http") else None
+    url = entry["url"] if entry else (target if target.startswith("http") else "")
+    if not url:
+        status.event("error", f"Could not find a matching quiz for '{target}'.")
+        return
+
+    course_hint = entry.get("course", "") if entry else ""
+    title_hint = entry.get("title", "QUIZ") if entry else "QUIZ"
+    quiz_id_hint = entry.get("quiz_id", "") if entry else ""
+    if quiz_id_hint.startswith("lti_quiz:") and "quiz.aiou.edu.pk" in url:
+        cmid = quiz_id_hint.split(":", 1)[1]
+        url = f"{settings.lms_url.rstrip('/')}/mod/lti/view.php?id={cmid}"
+    log.info("Running requested quiz solve (%s, reattempt=%s, auto_submit=%s)", url, reattempt, auto_submit)
+    try:
+        report = solve_from_url(
+            url,
+            settings,
+            PROFILE_DIR,
+            course_hint=course_hint,
+            title_hint=title_hint,
+            quiz_id_hint=quiz_id_hint,
+            allow_start=True,
+            allow_reattempt=reattempt,
+            auto_submit=auto_submit,
+        )
+        log.info("Quiz solve finished:\n%s", format_quiz_report_text(report))
+    except Exception as exc:  # noqa: BLE001
+        log.error("Requested quiz solve failed: %s", exc)
+        status.event("error", f"Quiz solve failed for {course_hint or target}: {exc}")
+
+
+def cmd_quiz_scan(args) -> int:
+    """Scan the LMS for quizzes (read-only) and update status.json."""
+    from . import status
+
+    _, settings = load_timetable(args.timetable)
+    _, quizzes = _scan_lms(settings)
+    status.set_quizzes([q.to_dict() for q in quizzes])
+    if not quizzes:
+        print("No quizzes found on the LMS.")
+        return 0
+    for q in quizzes:
+        win = f" | Open: {q.open_time} -> Close: {q.close_time}" if (q.open_time or q.close_time) else ""
+        dur = f" | {q.duration}" if q.duration else ""
+        print(f"[{q.status.upper()}] {q.course} - {q.title} ({q.quiz_id}){dur}{win}\n  {q.url}")
+    return 0
+
+
+def cmd_quiz_solve(args) -> int:
+    """Extract, verify, optionally auto-answer/auto-submit, and print quiz report + score."""
+    from . import status
+    from .quiz_solver import format_quiz_report_text, resolve_quiz_entry, solve_from_html_file, solve_from_url
+
+    _, settings = load_timetable(args.timetable)
+    settings.headless = settings.headless or getattr(args, "headless", False)
+    auto_submit = bool(args.auto_submit or settings.quiz_auto_submit)
+    allow_start = bool(args.allow_start or args.reattempt or auto_submit)
+
+    if args.html:
+        report = solve_from_html_file(
+            args.html,
+            settings,
+            course=args.course or "Course",
+            title=args.title or "Quiz",
+            save=not args.no_save,
+        )
+    elif args.url or args.quiz:
+        url = args.url or ""
+        course_hint = args.course or ""
+        title_hint = args.title or ""
+        quiz_id_hint = ""
+        if args.quiz and not url:
+            quizzes = status.get_quizzes()
+            if not quizzes:
+                _, found_q = _scan_lms(settings)
+                quizzes = [q.to_dict() for q in found_q]
+                status.set_quizzes(quizzes)
+            entry = resolve_quiz_entry(args.quiz, quizzes)
+            if not entry:
+                print(f'No matching quiz found for "{args.quiz}". Run: python -m teams_autojoin quiz-scan')
+                return 1
+            url = entry["url"]
+            course_hint = course_hint or entry.get("course", "")
+            title_hint = title_hint or entry.get("title", "QUIZ")
+            quiz_id_hint = entry.get("quiz_id", "")
+            if quiz_id_hint.startswith("lti_quiz:") and "quiz.aiou.edu.pk" in url:
+                cmid = quiz_id_hint.split(":", 1)[1]
+                url = f"{settings.lms_url.rstrip('/')}/mod/lti/view.php?id={cmid}"
+        report = solve_from_url(
+            url,
+            settings,
+            PROFILE_DIR,
+            course_hint=course_hint,
+            title_hint=title_hint,
+            quiz_id_hint=quiz_id_hint,
+            allow_start=allow_start,
+            allow_reattempt=args.reattempt,
+            auto_submit=auto_submit,
+            save=not args.no_save,
+        )
+    else:
+        print("Provide --html <file>, --url <quiz_url>, or --quiz <course_or_id>.")
+        return 2
+    print(format_quiz_report_text(report))
+    return 0
+
+
+def cmd_quiz_report(args) -> int:
+    """Print the latest saved quiz report."""
+    from .quiz_solver import format_quiz_report_text, load_quiz_report
+
+    report = load_quiz_report()
+    if not report:
+        print("No quiz report saved yet.")
+        return 0
+    print(format_quiz_report_text(report))
+    return 0
 
 
 def main(argv=None) -> int:
@@ -204,11 +355,34 @@ def main(argv=None) -> int:
     j = sub.add_parser("join", help="join one upcoming class right now, to test")
     j.add_argument("name", help="part of the class name, e.g. morphology")
     j.add_argument("--minutes", type=int, default=5, help="how long to stay (default 5)")
+    sub.add_parser("quiz-scan", help="scan LMS courses for available quizzes (read-only)")
+    qs = sub.add_parser("quiz-solve", help="extract, verify, and optionally auto-submit quiz questions")
+    qs.add_argument("--html", help="path to saved HTML/text quiz file")
+    qs.add_argument("--url", help="quiz URL to solve")
+    qs.add_argument("--quiz", help="course name or quiz id from quiz-scan (e.g. morphology, phonetics)")
+    qs.add_argument("--course", default="", help="course name override")
+    qs.add_argument("--title", default="", help="quiz title override")
+    qs.add_argument("--allow-start", action="store_true", help="explicitly allow starting/continuing an attempt")
+    qs.add_argument("--auto-submit", action="store_true", help="auto-select verified answers and submit the quiz")
+    qs.add_argument("--reattempt", action="store_true", help="start a fresh re-attempt (implies --allow-start)")
+    qs.add_argument("--headless", action="store_true", help="run browser hidden")
+    qs.add_argument("--no-save", action="store_true", help="do not overwrite quiz_report.json")
+    sub.add_parser("quiz-report", help="show the latest saved quiz verification report")
     args = parser.parse_args(argv)
 
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     _setup_logging()
     try:
-        return {"login": cmd_login, "run": cmd_run, "list": cmd_list, "join": cmd_join}[args.cmd](args)
+        return {
+            "login": cmd_login,
+            "run": cmd_run,
+            "list": cmd_list,
+            "join": cmd_join,
+            "quiz-scan": cmd_quiz_scan,
+            "quiz-solve": cmd_quiz_solve,
+            "quiz-report": cmd_quiz_report,
+        }[args.cmd](args)
     except TimetableError as exc:
         print(f"Timetable problem: {exc}")
         return 2

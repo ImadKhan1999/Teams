@@ -22,6 +22,8 @@ from .schedule import Occurrence
 from .schedule import now as pk_now
 
 STATUS_FILE = Path(__file__).resolve().parent.parent / "status.json"
+QUIZ_REPORT_FILE = STATUS_FILE.with_name("quiz_report.json")
+QUIZ_REQUEST = STATUS_FILE.with_name("quiz.request")
 # The WhatsApp bot creates SCREENSHOT_REQUEST; the app answers by saving SCREENSHOT_FILE and deleting the request.
 SCREENSHOT_REQUEST = STATUS_FILE.with_name("screenshot.request")
 SCREENSHOT_FILE = STATUS_FILE.with_name("screenshot.png")
@@ -29,13 +31,24 @@ MAX_EVENTS = 50
 FMT = "%Y-%m-%d %H:%M:%S"
 
 _lock = threading.Lock()
-_status: dict = {"state": "idle", "class": None, "since": None, "updated": None, "upcoming": [], "events": []}
+_status: dict = {
+    "state": "idle",
+    "class": None,
+    "since": None,
+    "updated": None,
+    "upcoming": [],
+    "events": [],
+    "quizzes": [],
+    "last_quiz_report": None,
+}
 
 
 def _load() -> None:
     try:
         old = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
         _status["events"] = old.get("events", [])[-MAX_EVENTS:]
+        _status["quizzes"] = old.get("quizzes", [])
+        _status["last_quiz_report"] = old.get("last_quiz_report")
     except Exception:  # noqa: BLE001 - first run or unreadable file
         pass
 
@@ -86,6 +99,56 @@ def set_upcoming(occs: list[Occurrence]) -> None:
             {"name": o.name, "start": o.start.strftime(FMT), "end": o.end.strftime(FMT)} for o in occs
         ]
         _write()
+
+
+def set_quizzes(quizzes: list[dict]) -> None:
+    with _lock:
+        _status["quizzes"] = quizzes
+        _write()
+
+
+def set_quiz_report(summary: dict | None) -> None:
+    with _lock:
+        _status["last_quiz_report"] = summary
+        _write()
+
+
+def get_quizzes() -> list[dict]:
+    with _lock:
+        return list(_status.get("quizzes") or [])
+
+
+def mark_quiz_solved(quiz_id: str, url: str = "", score_display: str = "") -> None:
+    """Mark a matching quiz entry in status.json as solved with its score."""
+    with _lock:
+        quizzes = list(_status.get("quizzes") or [])
+        changed = False
+        for q in quizzes:
+            if (quiz_id and q.get("quiz_id") == quiz_id) or (url and q.get("url") == url):
+                q["solved"] = True
+                q["status"] = "completed"
+                if score_display:
+                    q["score_display"] = score_display
+                changed = True
+        if changed:
+            _status["quizzes"] = quizzes
+            _write()
+
+
+def consume_quiz_request() -> dict | None:
+    """Read and remove a pending quiz.request created by the WhatsApp bot, if present."""
+    if not QUIZ_REQUEST.exists():
+        return None
+    try:
+        raw = QUIZ_REQUEST.read_text(encoding="utf-8")
+        return json.loads(raw) if raw.strip().startswith("{") else {"target": raw.strip(), "auto_submit": True}
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        try:
+            QUIZ_REQUEST.unlink()
+        except OSError:
+            pass
 
 
 def serve_screenshot(page) -> bool:

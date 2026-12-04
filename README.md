@@ -59,6 +59,11 @@ Needs [Node.js](https://nodejs.org) 18+ on the PC/server.
 | `schedule` | All upcoming classes |
 | `next` | The next class and how long until it |
 | `history` | Recent joins / leaves / problems |
+| `quiz` | Detected LMS quizzes and latest solver summary |
+| `quiz report` | Full quiz answers, score, confidence & sources |
+| `solve <course>` | Auto-solve and auto-submit a quiz, then report score |
+| `reattempt <course>` | Re-attempt and re-submit a quiz if not satisfied |
+| `quiz notify on` / `off` | Enable or disable WhatsApp quiz notifications |
 | `ss` or `screenshot` | A picture of the class window right now |
 | `log` | Last lines of `autojoin.log` |
 
@@ -83,6 +88,10 @@ Run these in the folder after `install.bat` (`.venv\Scripts\activate` first):
 | `python -m teams_autojoin list` | Show the upcoming classes it found |
 | `python -m teams_autojoin run` | Wait and join classes automatically (what `start.bat` does) |
 | `python -m teams_autojoin join morphology --minutes 5` | Join the current/next matching class now, to test |
+| `python -m teams_autojoin quiz-scan` | Scan LMS courses for quizzes (read-only) |
+| `python -m teams_autojoin quiz-solve --quiz morphology --auto-submit` | Auto-solve, submit, and print score |
+| `python -m teams_autojoin quiz-solve --quiz morphology --reattempt --auto-submit` | Re-attempt and print new score |
+| `python -m teams_autojoin quiz-report` | Show the latest saved quiz verification report |
 | `python -m teams_autojoin login` | Sign in again |
 
 ## Settings (`timetable.json`)

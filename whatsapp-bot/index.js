@@ -29,8 +29,17 @@ const config = Object.assign(
   loadJson(path.join(DIR, 'config.example.json'), {}),
   loadJson(CONFIG_FILE, {}),
 );
+if (config.quiz_notify === undefined) config.quiz_notify = config.notify !== false;
 const ownerNumbers = (config.owners || []).map((n) => String(n).replace(/\D/g, '')).filter(Boolean);
 const botState = loadJson(STATE_FILE, {});
+
+function saveConfig() {
+  try {
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+  } catch (e) {
+    log('Could not save config.json:', e.message);
+  }
+}
 
 const LOG_FILE = path.join(DIR, 'bot.log');
 
@@ -165,7 +174,18 @@ client.on('message_create', async (msg) => {
     if (!body || body.startsWith(R.BOT_MARK)) return; // ignore our own replies
     if ((msg.from || '').endsWith('@g.us') || (msg.to || '').endsWith('@g.us')) return; // never answer in groups
     const wantsShot = R.isScreenshotCommand(body);
-    const reply = wantsShot ? 'screenshot' : R.replyFor(body);
+    const wantsQuizReport = R.isQuizReportCommand(body);
+    const notifyCmd = R.quizNotifyCommand(body);
+    const quizAction = R.parseQuizActionCommand(body, R.readStatus());
+    const reply = wantsShot
+      ? 'screenshot'
+      : wantsQuizReport
+        ? 'quiz_report'
+        : notifyCmd
+          ? `notify:${notifyCmd}`
+          : quizAction
+            ? 'quiz_action'
+            : R.replyFor(body);
     if (!reply) return;
     if (!(await isOwnerMessage(msg))) {
       if (!msg.fromMe) log(`Ignored "${body.trim().slice(0, 20)}" from ${msg.from} (number ${await senderNumber(msg) || 'unknown'} is not in owners)`);
@@ -173,12 +193,60 @@ client.on('message_create', async (msg) => {
     }
     log(`Command "${body.trim().slice(0, 30)}"`);
     const chat = await msg.getChat();
-    if (wantsShot) await sendScreenshot(chat);
-    else await chat.sendMessage(reply);
+    if (wantsShot) {
+      await sendScreenshot(chat);
+    } else if (wantsQuizReport) {
+      for (const chunk of R.quizReportChunks()) await chat.sendMessage(chunk);
+    } else if (notifyCmd) {
+      if (notifyCmd === 'on') { config.quiz_notify = true; saveConfig(); }
+      if (notifyCmd === 'off') { config.quiz_notify = false; saveConfig(); }
+      await chat.sendMessage(`${R.BOT_MARK} Quiz WhatsApp notifications are *${config.quiz_notify ? 'enabled' : 'disabled'}* (global notify: ${config.notify ? 'on' : 'off'}).`);
+    } else if (quizAction) {
+      await queueQuizAction(chat, quizAction);
+    } else {
+      await chat.sendMessage(reply);
+    }
   } catch (e) {
     log('Error answering a message:', e.message);
   }
 });
+
+// Queue an automated quiz solve/submit/reattempt request for the Python app to run when idle.
+async function queueQuizAction(chat, action) {
+  const st = R.readStatus();
+  if (!st || !R.appAlive(st)) {
+    await chat.sendMessage(`${R.BOT_MARK} The auto-join app isn't running. Start start.bat first.`);
+    return;
+  }
+  let target = action.target;
+  let label = action.label || target;
+  if (/^\d{1,2}$/.test(target) && (st.quizzes || []).length) {
+    const idx = parseInt(target, 10) - 1;
+    if (idx >= 0 && idx < st.quizzes.length) {
+      const q = st.quizzes[idx];
+      target = q.quiz_id || q.url;
+      label = `${idx + 1}. ${q.course || 'Quiz'} (${q.title || 'QUIZ'})`;
+    }
+  }
+  if (!target) {
+    const latest = R.readQuizReport() || st.last_quiz_report;
+    if (latest && latest.quiz && (latest.quiz.course || latest.quiz.url)) {
+      target = latest.quiz.url || latest.quiz.course;
+      label = latest.quiz.course || target;
+    } else if ((st.quizzes || []).length) {
+      const lti = st.quizzes.find((q) => q.source_type === 'lti_quiz') || st.quizzes[0];
+      target = lti.url || lti.course;
+      label = lti.course || target;
+    }
+  }
+  if (!target) {
+    await chat.sendMessage(`${R.BOT_MARK} No quiz found to solve. Send *quiz* to list available quizzes.`);
+    return;
+  }
+  fs.writeFileSync(R.QUIZ_REQUEST, JSON.stringify({ target, reattempt: !!action.reattempt, auto_submit: true }));
+  const verb = action.reattempt ? 're-attempt & auto-submit' : 'solve & auto-submit';
+  await chat.sendMessage(`${R.BOT_MARK} 🚀 Queued quiz *${verb}* for *${label}*. I'll send the answers and final score once submitted.`);
+}
 
 // Ask the auto-join app for a picture of its class window, then send it.
 async function sendScreenshot(chat) {
@@ -230,7 +298,18 @@ async function checkForNews() {
   if (maxId < (botState.lastEventId || 0)) botState.lastEventId = maxId; // status.json was reset
   const fresh = events.filter((e) => e.id > (botState.lastEventId || 0));
   for (const ev of fresh) {
-    if (config.notify) await sendToOwners(R.eventMessage(ev));
+    const isQuizEvent = ev.kind === 'quiz' || ev.kind === 'quiz_report';
+    const shouldNotify = isQuizEvent ? (config.notify && config.quiz_notify) : !!config.notify;
+    if (shouldNotify) {
+      await sendToOwners(R.eventMessage(ev));
+      if (ev.kind === 'quiz_report') {
+        const report = R.readQuizReport();
+        if (report && report.report_id !== botState.lastQuizReportId) {
+          for (const chunk of R.quizReportChunks(report)) await sendToOwners(chunk);
+          botState.lastQuizReportId = report.report_id;
+        }
+      }
+    }
     botState.lastEventId = ev.id;
     saveState();
   }

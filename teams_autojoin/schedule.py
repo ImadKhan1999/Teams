@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 
@@ -69,6 +69,23 @@ class Settings:
     lms_class_pattern: str = "WORKSHOP"  # course activities whose name matches this are classes
     lms_class_minutes: int = 120  # used when the LMS doesn't say when a class ends
     lms_rescan_hours: int = 3
+    # Automated quiz detection, extraction, multi-source verification, and reporting.
+    quiz_detect: bool = True
+    quiz_notify: bool = True
+    quiz_auto_solve_in_progress: bool = True
+    quiz_auto_start: bool = False  # safety default: never start a timed/graded attempt unprompted
+    quiz_auto_submit: bool = False  # set true (or pass --auto-submit) to submit automatically
+    quiz_human_delay: bool = True  # pace answers naturally (~15-30 min for 30 MCQs)
+    quiz_min_question_delay_seconds: float = 30.0
+    quiz_max_question_delay_seconds: float = 55.0
+    quiz_confidence_threshold: float = 0.65
+    quiz_min_sources: int = 2
+    quiz_require_manual_review: bool = False
+    quiz_check_interval_seconds: int = 20
+    quiz_sources: list[str] = field(
+        default_factory=lambda: ["wikipedia", "wiktionary", "dictionary", "wikidata", "duckduckgo"]
+    )
+    quiz_ai_providers: dict = field(default_factory=dict)  # optional {gemini/openai/anthropic/ollama: {...}}
 
 
 def _parse_time(value: str, where: str) -> time:

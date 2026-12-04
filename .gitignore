@@ -7,6 +7,11 @@ __pycache__/
 .pytest_cache/
 status.json
 status.tmp
+quiz_report.json
+quiz_report.tmp
+quiz_history.json
+quiz_history.tmp
+quiz.request
 whatsapp-bot/node_modules/
 whatsapp-bot/.wwebjs_auth/
 whatsapp-bot/.wwebjs_cache/

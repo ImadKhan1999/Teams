@@ -8,7 +8,14 @@
     "leave_minutes_late": 0,
     "browser": "msedge",
     "camera_off": true,
-    "mic_off": true
+    "mic_off": true,
+    "quiz_detect": true,
+    "quiz_notify": true,
+    "quiz_human_delay": true,
+    "quiz_min_question_delay_seconds": 30,
+    "quiz_max_question_delay_seconds": 55,
+    "quiz_confidence_threshold": 0.65,
+    "quiz_min_sources": 2
   },
   "classes": [
     {

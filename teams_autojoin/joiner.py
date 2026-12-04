@@ -318,6 +318,7 @@ def attend(context: BrowserContext, link: str, end: datetime, settings: Settings
     state = None
     next_checkin = pk_now() + timedelta(minutes=10)
     joined_once = False
+    seen_quizzes: set[str] = set()
     while pk_now() < end:
         if page is None:
             try:
@@ -327,7 +328,7 @@ def attend(context: BrowserContext, link: str, end: datetime, settings: Settings
             except Exception as exc:  # noqa: BLE001
                 log.warning("Join failed: %s. Retrying in 60s.", exc)
                 status.event("error", f"Couldn't join {name} yet: {exc}. Retrying in 1 minute.")
-                _wait(context, end, 60)
+                _wait(context, end, 60, settings=settings, class_name=name, seen_quizzes=seen_quizzes)
                 continue
 
         in_call = not page.is_closed() and bool(_first_visible(page, LEAVE_BUTTON))
@@ -366,9 +367,9 @@ def attend(context: BrowserContext, link: str, end: datetime, settings: Settings
                 log.info("Meeting seems to have ended or we were dropped; rejoining in 60s")
                 status.event("rejoining", f"Dropped from {name}. Rejoining in 1 minute.")
                 page = None
-                _wait(context, end, 60)
+                _wait(context, end, 60, settings=settings, class_name=name, seen_quizzes=seen_quizzes)
                 continue
-        _wait(context, end, 30)
+        _wait(context, end, 30, settings=settings, class_name=name, seen_quizzes=seen_quizzes)
 
     if page is not None:
         leave_meeting(page)
@@ -377,7 +378,31 @@ def attend(context: BrowserContext, link: str, end: datetime, settings: Settings
     status.set_state("idle")
 
 
-def _wait(context: BrowserContext, end: datetime, seconds: int) -> None:
+def _check_open_pages_for_quizzes(pages: list[Page], settings: Settings, class_name: str, seen_quizzes: set[str]) -> None:
+    """Best-effort, non-blocking check for live quiz/poll questions on active browser pages."""
+    from .quiz_solver import solve_from_page
+
+    for p in pages:
+        try:
+            solve_from_page(
+                p,
+                settings,
+                course_hint=class_name,
+                title_hint=f"{class_name} Quiz".strip(),
+                seen_signatures=seen_quizzes,
+            )
+        except Exception as exc:  # noqa: BLE001 - never interrupt meeting attendance
+            log.debug("Quiz watch check skipped: %s", exc)
+
+
+def _wait(
+    context: BrowserContext,
+    end: datetime,
+    seconds: int,
+    settings: Settings | None = None,
+    class_name: str = "",
+    seen_quizzes: set[str] | None = None,
+) -> None:
     """Wait up to `seconds` (not past `end`) while keeping the browser responsive.
 
     Never use time.sleep() while a browser is open: Playwright's sync API only answers the browser
@@ -386,6 +411,7 @@ def _wait(context: BrowserContext, end: datetime, seconds: int) -> None:
     from . import status
 
     deadline = _time.monotonic() + max(0.0, min(seconds, (end - pk_now()).total_seconds()))
+    quiz_checked = False
     while True:
         left = deadline - _time.monotonic()
         if left <= 0:
@@ -396,6 +422,19 @@ def _wait(context: BrowserContext, end: datetime, seconds: int) -> None:
             return
         try:
             status.serve_screenshot(pages[0])  # answers a WhatsApp "ss" request within ~2 seconds
+            if (
+                not quiz_checked
+                and settings is not None
+                and settings.quiz_detect
+                and settings.quiz_auto_solve_in_progress
+            ):
+                quiz_checked = True
+                _check_open_pages_for_quizzes(
+                    pages,
+                    settings,
+                    class_name,
+                    seen_quizzes if seen_quizzes is not None else set(),
+                )
             pages[0].wait_for_timeout(min(2.0, left) * 1000)
         except Exception:  # noqa: BLE001 - page closed while waiting
             _time.sleep(min(2.0, max(0.0, left)))
