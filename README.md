@@ -110,7 +110,7 @@ and the Teams `link`. The example entry with `PASTE-YOUR-CLASS-LINK-HERE` is ign
 
 - Teams changes its web page from time to time. If joining stops working, check `autojoin.log` for the
   step it got stuck on; the button names it looks for are at the top of `teams_autojoin/joiner.py`.
-- The app only joins and listens. Answering roll calls, quizzes or questions is still up to you.
+
 
 ## Development
 
