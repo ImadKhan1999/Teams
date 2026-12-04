@@ -75,8 +75,36 @@ def _course_name(page: Page) -> str:
     return title.split("|")[-1].strip().title() or title
 
 
-def scan_lms(context: BrowserContext, settings: Settings) -> list[Occurrence]:
-    """Visit every enrolled course and collect upcoming classes."""
+# Runs on a quiz's info page (mod/quiz/view.php). Only reads text: it never starts an attempt or touches a form.
+QUIZ_INFO_JS = """
+() => {
+  const pick = (sel) => [...document.querySelectorAll(sel)].map(e => e.innerText.trim()).filter(Boolean);
+  const dates = pick('[data-region="activity-dates"] div, .activity-dates div, .quizinfo p, .box.quizinfo p');
+  return [...new Set(dates)].join('\\n');
+}
+"""
+
+
+def quiz_from_activity(act: dict, course_name: str, base_url: str) -> dict | None:
+    """A quiz activity on a course page, as {id, course, name, avail, url}."""
+    if act.get("mod") != "quiz" or not act.get("id"):
+        return None
+    return {
+        "id": act["id"],
+        "course": course_name,
+        "name": act.get("name", "").strip(),
+        "avail": act.get("avail", ""),
+        "url": f"{base_url}/mod/quiz/view.php?id={act['id']}",
+        "info": "",
+    }
+
+
+def scan_lms(context: BrowserContext, settings: Settings, quizzes: list[dict] | None = None) -> list[Occurrence]:
+    """Visit every enrolled course and collect upcoming classes.
+
+    If a `quizzes` list is given, quiz activities are added to it, with the open/close dates read from each
+    quiz's info page. Quiz pages are only read; no attempt is started and nothing is clicked.
+    """
     base = settings.lms_url.rstrip("/")
     page = context.new_page()
     try:
@@ -103,7 +131,18 @@ def scan_lms(context: BrowserContext, settings: Settings) -> list[Occurrence]:
                 occ = parse_activity(act, name, base, settings)
                 if occ:
                     found.append(occ)
-        log.info("LMS: found %d classes in %d courses", len(found), len(courses))
+                if quizzes is not None:
+                    quiz = quiz_from_activity(act, name, base)
+                    if quiz:
+                        quizzes.append(quiz)
+        for quiz in quizzes or []:
+            try:
+                page.goto(quiz["url"], wait_until="domcontentloaded", timeout=60_000)
+                quiz["info"] = page.evaluate(QUIZ_INFO_JS) or ""
+            except Exception as exc:  # noqa: BLE001 - dates are a bonus; the alert still goes out
+                log.warning("Could not read quiz page %s: %s", quiz["url"], exc)
+        log.info("LMS: found %d classes%s in %d courses", len(found),
+                 "" if quizzes is None else f" and {len(quizzes)} quizzes", len(courses))
         return found
     finally:
         page.close()

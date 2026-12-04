@@ -16,3 +16,4 @@ whatsapp-bot/.bot-state.json
 whatsapp-bot/bot.log*
 screenshot.request
 screenshot*.png
+quizzes_seen.json

@@ -34,8 +34,8 @@ def _setup_logging() -> None:
         log.addHandler(handler)
 
 
-def _scan_lms(settings: Settings) -> list[Occurrence]:
-    """Read classes from the LMS in a hidden browser window using the saved sign-in."""
+def _scan_lms(settings: Settings, quizzes: list[dict] | None = None) -> list[Occurrence]:
+    """Read classes (and quizzes, if a list is given) from the LMS in a hidden browser window."""
     from playwright.sync_api import sync_playwright
 
     from .joiner import open_browser
@@ -44,7 +44,7 @@ def _scan_lms(settings: Settings) -> list[Occurrence]:
     with sync_playwright() as pw:
         ctx = open_browser(pw, PROFILE_DIR, settings, headless=True)
         try:
-            return scan_lms(ctx, settings)
+            return scan_lms(ctx, settings, quizzes)
         finally:
             ctx.close()
 
@@ -139,6 +139,17 @@ def cmd_join(args) -> int:
     return 0
 
 
+def _send_quiz_alerts(quizzes: list[dict], settings: Settings, now: datetime) -> None:
+    """Post quiz alerts as status events; the WhatsApp bot forwards them."""
+    from . import quiz_alerts, status
+
+    state = quiz_alerts.load_state()
+    for text in quiz_alerts.alerts_for(quizzes, state, now, settings.quiz_remind_hours):
+        log.info("Quiz alert: %s", text)
+        status.event("quiz", text)
+    quiz_alerts.save_state(state)
+
+
 def cmd_run(args) -> int:
     from . import status
 
@@ -147,16 +158,21 @@ def cmd_run(args) -> int:
     status.event("started", "Auto-join app started.")
     lms_cache: list[Occurrence] | None = None
     last_scan = datetime.min
+    last_quiz_check = datetime.min
     done: set[tuple[str, datetime]] = set()
 
     while True:
         now = pk_now()
         _, settings = load_timetable(args.timetable)  # re-read so edits apply without restarting
         settings.headless = settings.headless or getattr(args, "headless", False)
-        if settings.use_lms and now - last_scan > timedelta(hours=settings.lms_rescan_hours):
+        quiz_due = settings.quiz_alerts and now - last_quiz_check > timedelta(minutes=settings.quiz_check_minutes)
+        if settings.use_lms and (quiz_due or now - last_scan > timedelta(hours=settings.lms_rescan_hours)):
             try:
-                found = _scan_lms(settings)
-                last_scan = now
+                quizzes: list[dict] | None = [] if settings.quiz_alerts else None
+                found = _scan_lms(settings, quizzes)
+                last_scan = last_quiz_check = now
+                if quizzes is not None:
+                    _send_quiz_alerts(quizzes, settings, now)
                 if not found:
                     # Usually a hiccup (e.g. Chrome just updated). Keep what we had and try again in 10 minutes.
                     log.warning("The LMS scan found no classes; trying again in 10 minutes")
@@ -168,6 +184,7 @@ def cmd_run(args) -> int:
                 status.event("error", f"Couldn't read the LMS: {exc}")
                 lms_cache = lms_cache or []
                 last_scan = now - timedelta(hours=settings.lms_rescan_hours) + timedelta(minutes=10)  # retry in 10 min
+                last_quiz_check = now - timedelta(minutes=settings.quiz_check_minutes) + timedelta(minutes=10)
             occs, _ = _all_classes(args, now, lms_cache)
             log.info("Upcoming classes:")
             _print_upcoming(occs, now)

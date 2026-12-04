@@ -67,12 +67,24 @@ number in `whatsapp-bot\config.json`, e.g. `"owners": ["923001234567"]`. Leave `
 next to `start.bat`. WhatsApp's linked-devices feature is used through WhatsApp Web; this is not an
 official WhatsApp API.
 
+### Quiz alerts
+
+Every 30 minutes the app checks both courses for quizzes and WhatsApps you once for each of these:
+
+- 📝 a new quiz appears, with when it opens and closes (Pakistan time) and its link,
+- 📝 the quiz opens,
+- ⏰ it closes within 12 hours and is still open.
+
+It only reads the quiz's information page (dates). It never starts an attempt, reads questions or answers
+anything. What it already told you is kept in `quizzes_seen.json`. Turn it off with `"quiz_alerts": false`.
+
 ## Keeping it light on a shared server
 
 `start.bat` and `whatsapp.bat` run the app, the bot and their Chrome windows at **below-normal priority**,
 so other programs on the server always get the CPU first. With the `low_resource`, `mute_audio` and
 `incoming_video_off` settings on (the default), Chrome only draws a small, muted, video-free meeting window.
-Chrome is closed between classes. The LMS is checked in a short hidden window every 3 hours.
+Chrome is closed between classes. The LMS is checked in a short hidden window every 30 minutes (for quiz alerts;
+every 3 hours with `"quiz_alerts": false`).
 
 ## Commands
 
@@ -94,6 +106,9 @@ Run these in the folder after `install.bat` (`.venv\Scripts\activate` first):
 | `use_lms` | `true` | Read classes from the LMS |
 | `lms_class_pattern` | `WORKSHOP` | LMS links whose name contains this are classes |
 | `lms_class_minutes` | `120` | Class length when the LMS doesn't say when it ends |
+| `quiz_alerts` | `true` | WhatsApp you when a quiz appears, opens, and is about to close |
+| `quiz_check_minutes` | `30` | How often to check the LMS for quizzes |
+| `quiz_remind_hours` | `12` | Send the "closing soon" reminder this many hours before a quiz closes |
 | `join_minutes_early` | `2` | Join this many minutes before start |
 | `leave_minutes_late` | `0` | Stay this many minutes after the end |
 | `browser` | `msedge` | `msedge`, `chrome`, or a full path to a Chromium-based browser |

@@ -69,6 +69,10 @@ class Settings:
     lms_class_pattern: str = "WORKSHOP"  # course activities whose name matches this are classes
     lms_class_minutes: int = 120  # used when the LMS doesn't say when a class ends
     lms_rescan_hours: int = 3
+    # WhatsApp alerts when a quiz appears, opens, and is about to close (dates only; never opens an attempt).
+    quiz_alerts: bool = True
+    quiz_check_minutes: int = 30
+    quiz_remind_hours: int = 12
 
 
 def _parse_time(value: str, where: str) -> time:

@@ -180,6 +180,7 @@ function replyFor(text, st = readStatus(), now = pkNow()) {
 }
 
 function eventMessage(ev) {
+  if (ev.kind === 'quiz') return `${BOT_MARK} ${ev.text}`; // quiz alerts carry their own icon
   const icon = { joined: '✅', lobby: '⏳', left: '👋', rejoining: '🔁', error: '⚠️', joining: '🚪', started: '▶️' }[ev.kind] || 'ℹ️';
   return `${BOT_MARK} ${icon} ${ev.text}`;
 }
