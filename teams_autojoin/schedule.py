@@ -59,6 +59,10 @@ class Settings:
     camera_off: bool = True
     mic_off: bool = True
     headless: bool = False  # true = run the browser hidden (for servers with nobody logged in)
+    # Keep the class browser light so other programs on the machine aren't slowed down.
+    low_resource: bool = True  # lighter Chrome flags and a smaller window
+    mute_audio: bool = True  # nobody listens on a server; skip playing the class sound
+    incoming_video_off: bool = True  # ask Teams not to download/draw other people's video
     # Read class times from the LMS (AIOU / AAGHI Moodle). Set use_lms to false to use only "classes" below.
     use_lms: bool = True
     lms_url: str = "https://lms.aiou.edu.pk"

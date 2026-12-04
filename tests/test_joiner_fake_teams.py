@@ -45,6 +45,10 @@ def test_join_turns_off_mic_and_camera_then_leaves(server, tmp_path):
         assert "meeting.html" in page.url
         assert "cam=false" in page.url and "mic=false" in page.url
         assert "Headless" not in page.evaluate("navigator.userAgent")  # Teams rejects headless browsers
+        from teams_autojoin.joiner import turn_off_incoming_video
+
+        assert turn_off_incoming_video(page)
+        assert page.evaluate("document.body.dataset.video") == "off"
         # attend() with an end time already reached leaves straight away
         attend(ctx, f"{server}/launcher.html", datetime.now() + timedelta(seconds=1), settings)
         ctx.close()

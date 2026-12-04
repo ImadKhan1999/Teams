@@ -49,7 +49,16 @@ function saveState() {
   } catch { /* not critical */ }
 }
 
-const puppeteer = { headless: true, args: ['--no-sandbox', '--disable-gpu'] };
+const puppeteer = {
+  headless: true,
+  args: [
+    '--no-sandbox', '--disable-gpu', '--disable-software-rasterizer', '--disable-extensions',
+    '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run',
+    '--mute-audio', '--renderer-process-limit=2', '--disable-site-isolation-trials',
+    '--disable-features=IsolateOrigins,site-per-process,Translate,MediaRouter,OptimizationHints',
+    '--js-flags=--max-old-space-size=256',
+  ],
+};
 if (config.chrome_path && fs.existsSync(config.chrome_path)) puppeteer.executablePath = config.chrome_path;
 
 const client = new Client({

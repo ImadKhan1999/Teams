@@ -12,7 +12,7 @@ if not exist config.json copy config.example.json config.json >nul
 rem First run shows a QR code here: on your phone open WhatsApp > Settings > Linked devices > Link a device.
 rem Keeps running; restarts after 30 seconds if it stops.
 :loop
-node index.js
+start "" /b /wait /belownormal node index.js
 echo Bot stopped. Restarting in 30 seconds (close this window to stop for good)...
 timeout /t 30 /nobreak >nul
 goto loop

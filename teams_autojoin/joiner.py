@@ -42,6 +42,40 @@ LEAVE_BUTTON = [
     'button[aria-label^="Leave" i]',
     'button:has-text("Leave")',
 ]
+# Chrome switches that cut memory and CPU for a single-purpose class browser on a shared server.
+LOW_RESOURCE_ARGS = [
+    "--window-size=1280,720",  # a smaller window means less video to draw
+    "--disable-gpu",  # servers/VMs have no real GPU; emulating one costs more CPU than skipping it
+    "--disable-software-rasterizer",
+    "--disable-extensions",
+    "--disable-component-extensions-with-background-pages",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-default-apps",
+    "--disable-sync",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-breakpad",
+    "--renderer-process-limit=3",
+    # One process per site is a security feature for everyday browsing; this browser only opens
+    # the LMS, Microsoft sign-in and Teams, so share processes to save several hundred MB.
+    "--disable-site-isolation-trials",
+    "--disable-features=IsolateOrigins,site-per-process,Translate,MediaRouter,OptimizationHints,"
+    "AutofillServerCommunication,InterestFeedContentSuggestions",
+]
+
+# Teams menu entries that stop downloading and drawing other people's video.
+VIDEO_MENU_BUTTONS = [
+    'button[data-tid="view-mode-button"]',
+    'button#view-mode-button',
+    'button[aria-label="View" i]',
+    'button#callingButtons-showMoreBtn',
+    'button[data-tid="more-button"]',
+    'button[aria-label="More" i]',
+    'button[aria-label^="More actions" i]',
+]
+INCOMING_VIDEO_OFF_RE = r"turn off incoming video"
+
 ACCOUNT_TILE = [
     'div[data-test-id="list-item-0"]',
     '#tilesHolder div[role="button"]',
@@ -106,11 +140,12 @@ def open_browser(pw: Playwright, profile_dir: Path, settings: Settings, headless
         headless=headless,
         no_viewport=True,
         args=[
-            "--start-maximized",
             # Answer the camera/mic permission prompt automatically; we switch them off before joining.
             "--use-fake-ui-for-media-stream",
             "--disable-notifications",
-        ],
+        ]
+        + (LOW_RESOURCE_ARGS if settings.low_resource else ["--start-maximized"])
+        + (["--mute-audio"] if settings.mute_audio else []),
         permissions=["microphone", "camera"],
     )
     if settings.browser in ("msedge", "chrome"):
@@ -118,9 +153,10 @@ def open_browser(pw: Playwright, profile_dir: Path, settings: Settings, headless
     elif settings.browser not in ("", "chromium"):
         kwargs["executable_path"] = settings.browser  # full path to a Chromium-based browser
     if headless:
-        kwargs["args"].append("--window-size=1366,768")
+        if not settings.low_resource:
+            kwargs["args"].append("--window-size=1366,768")
         kwargs["no_viewport"] = False
-        kwargs["viewport"] = {"width": 1366, "height": 768}
+        kwargs["viewport"] = {"width": 1280, "height": 720} if settings.low_resource else {"width": 1366, "height": 768}
         ua = _normal_user_agent(pw, kwargs)
         if ua:
             kwargs["user_agent"] = ua
@@ -218,6 +254,33 @@ def join_meeting(context: BrowserContext, link: str, settings: Settings, timeout
     raise RuntimeError(f"Could not get into the meeting within {timeout_s}s.{hint}")
 
 
+def turn_off_incoming_video(page: Page) -> bool:
+    """Best effort: pick "Turn off incoming video(s)" from the meeting's View or More menu."""
+    import re
+
+    pattern = re.compile(INCOMING_VIDEO_OFF_RE, re.I)
+    for sel in VIDEO_MENU_BUTTONS:
+        btn = page.locator(sel).first
+        try:
+            if not btn.is_visible():
+                continue
+            btn.click()
+            page.wait_for_timeout(1000)
+            item = page.get_by_role("menuitem", name=pattern).or_(page.get_by_role("menuitemcheckbox", name=pattern)).first
+            if item.is_visible():
+                item.click()
+                page.wait_for_timeout(500)
+                return True
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+        except Exception:  # noqa: BLE001 - menu layout differs between Teams versions
+            try:
+                page.keyboard.press("Escape")
+            except Exception:  # noqa: BLE001
+                pass
+    return False
+
+
 def meeting_still_running(page: Page) -> bool:
     """True while we are in the call or waiting in its lobby."""
     if page.is_closed():
@@ -272,6 +335,10 @@ def attend(context: BrowserContext, link: str, end: datetime, settings: Settings
             if state == "in_meeting":
                 status.event("joined", f"{'Rejoined' if joined_once else 'Joined'} {name} (mic and camera off).")
                 joined_once = True
+                if settings.incoming_video_off:
+                    page.wait_for_timeout(3000)  # let the call toolbar settle
+                    ok = turn_off_incoming_video(page)
+                    log.info("Incoming video turned off to save CPU" if ok else "Couldn't find Teams' 'Turn off incoming video'; leaving video on")
             else:
                 status.event("lobby", f"Waiting in the lobby of {name} for the teacher to let you in.")
 

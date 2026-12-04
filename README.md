@@ -67,6 +67,13 @@ number in `whatsapp-bot\config.json`, e.g. `"owners": ["923001234567"]`. Leave `
 next to `start.bat`. WhatsApp's linked-devices feature is used through WhatsApp Web; this is not an
 official WhatsApp API.
 
+## Keeping it light on a shared server
+
+`start.bat` and `whatsapp.bat` run the app, the bot and their Chrome windows at **below-normal priority**,
+so other programs on the server always get the CPU first. With the `low_resource`, `mute_audio` and
+`incoming_video_off` settings on (the default), Chrome only draws a small, muted, video-free meeting window.
+Chrome is closed between classes. The LMS is checked in a short hidden window every 3 hours.
+
 ## Commands
 
 Run these in the folder after `install.bat` (`.venv\Scripts\activate` first):
@@ -91,7 +98,10 @@ Run these in the folder after `install.bat` (`.venv\Scripts\activate` first):
 | `leave_minutes_late` | `0` | Stay this many minutes after the end |
 | `browser` | `msedge` | `msedge`, `chrome`, or a full path to a Chromium-based browser |
 | `camera_off` / `mic_off` | `true` | Turn camera / microphone off before joining |
-| `headless` | `false` | Keep the browser hidden (same as `start.bat --headless`) |
+| `headless` | `false` | Keep the browser hidden (same as `start.bat --headless`). Not yet tested with a live Teams class |
+| `low_resource` | `true` | Lighter Chrome: smaller 1280×720 window, no GPU emulation, fewer background services and processes |
+| `mute_audio` | `true` | Don't play the class sound (set `false` if you want to listen in over Remote Desktop) |
+| `incoming_video_off` | `true` | After joining, pick Teams' *Turn off incoming video* so other people's video isn't downloaded or drawn |
 
 Extra classes not on the LMS go under `"classes"` with `name`, `days` (`Mon`…`Sun`), `start`, `end` (24-hour, Pakistan time)
 and the Teams `link`. The example entry with `PASTE-YOUR-CLASS-LINK-HERE` is ignored.
