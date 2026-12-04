@@ -171,7 +171,11 @@ def _normal_user_agent(pw: Playwright, kwargs: dict) -> str:
     key = kwargs.get("channel") or kwargs.get("executable_path") or "chromium"
     if key not in _UA_CACHE:
         launch = {k: kwargs[k] for k in ("channel", "executable_path") if k in kwargs}
-        browser = pw.chromium.launch(headless=True, **launch)
+        try:
+            browser = pw.chromium.launch(headless=True, **launch)
+        except Exception:  # noqa: BLE001 - e.g. Chrome finishing an update on first launch; try once more
+            _time.sleep(5)
+            browser = pw.chromium.launch(headless=True, **launch)
         try:
             ua = browser.new_page().evaluate("navigator.userAgent")
         finally:
